@@ -104,7 +104,7 @@ private object BrowserAdBlocker {
         "mp4", "mkv", "webm", "m3u8", "mov", "avi",
         "mp3", "m4a", "flac", "wav", "aac", "ogg",
         "apk", "xapk", "zip", "rar", "7z", "tar", "gz", "iso",
-        "pdf", "epub"
+        "pdf", "epub", "torrent"
     )
 
     fun isAdHost(url: String): Boolean {
@@ -247,6 +247,17 @@ fun BrowserScreen(
                                 request: WebResourceRequest?
                             ): Boolean {
                                 val reqUrl = request?.url?.toString() ?: return false
+                                if (reqUrl.startsWith("magnet:", ignoreCase = true)) {
+                                    onInterceptDownload(
+                                        InterceptedDownload(
+                                            url = reqUrl,
+                                            suggestedFileName = null,
+                                            userAgent = userAgent,
+                                            referer = urlInput
+                                        )
+                                    )
+                                    return true
+                                }
                                 if (adBlockEnabled && BrowserAdBlocker.isAdHost(reqUrl)) {
                                     blockedCount++
                                     return true

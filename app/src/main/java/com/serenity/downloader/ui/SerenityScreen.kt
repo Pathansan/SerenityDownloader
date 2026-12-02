@@ -576,7 +576,7 @@ private fun DownloadCard(
                 )
                 SuggestionChip(
                     onClick = onClick,
-                    label = { Text("${item.threadCount}x") }
+                    label = { Text(if (item.isTorrent) "Torrent" else "${item.threadCount}x") }
                 )
             }
 
@@ -608,7 +608,11 @@ private fun DownloadCard(
             val statusLine = when (item.status) {
                 DownloadStatus.DOWNLOADING -> {
                     val eta = Formatters.formatEta(item.totalBytes, item.downloadedBytes, item.speedBytesPerSec)
-                    "$sizeText • ${Formatters.formatSpeed(item.speedBytesPerSec)} • ETA $eta"
+                    if (item.isTorrent) {
+                        "$sizeText • ${Formatters.formatSpeed(item.speedBytesPerSec)} • S:${item.seeds} P:${item.peers}"
+                    } else {
+                        "$sizeText • ${Formatters.formatSpeed(item.speedBytesPerSec)} • ETA $eta"
+                    }
                 }
                 DownloadStatus.PAUSED -> "$sizeText • Paused"
                 DownloadStatus.QUEUED -> {
@@ -747,9 +751,29 @@ private fun AddDownloadDialog(
         }
     }
 
+    val torrentFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            url = uri.toString()
+            if (fileName.isBlank()) {
+                fileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "torrent_file" } ?: "torrent_file"
+            }
+        }
+    }
+
     val trimmedUrl = url.trim()
-    val isValidUrl = trimmedUrl.startsWith("http://", ignoreCase = true) ||
+    val isMagnetOrContent = trimmedUrl.startsWith("magnet:", ignoreCase = true) ||
+        trimmedUrl.startsWith("content://", ignoreCase = true)
+    val isHttp = trimmedUrl.startsWith("http://", ignoreCase = true) ||
         trimmedUrl.startsWith("https://", ignoreCase = true)
+    val isValidUrl = isHttp || isMagnetOrContent
 
     val duplicateMatch = remember(trimmedUrl, existingDownloads) {
         if (trimmedUrl.isBlank()) null
@@ -771,8 +795,8 @@ private fun AddDownloadDialog(
                         probedInfo = null
                         probeError = null
                     },
-                    label = { Text("Download URL") },
-                    placeholder = { Text("https://example.com/file.zip") },
+                    label = { Text("URL or Magnet link") },
+                    placeholder = { Text("https://... or magnet:?xt=urn:btih:...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -798,7 +822,7 @@ private fun AddDownloadDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
-                        enabled = isValidUrl && !isProbing,
+                        enabled = isHttp && !isProbing,
                         onClick = {
                             isProbing = true
                             probeError = null
@@ -822,13 +846,20 @@ private fun AddDownloadDialog(
                     ) {
                         Text(if (isProbing) "Checking..." else "Check file info")
                     }
-                    probedInfo?.let { meta ->
-                        Text(
-                            text = "${Formatters.formatBytes(meta.contentLength)} • ${if (meta.supportsRange) "Resumable" else "Single-stream"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    TextButton(
+                        onClick = {
+                            torrentFileLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
+                        }
+                    ) {
+                        Text("Pick .torrent")
                     }
+                }
+                probedInfo?.let { meta ->
+                    Text(
+                        text = "${Formatters.formatBytes(meta.contentLength)} • ${if (meta.supportsRange) "Resumable" else "Single-stream"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
 
                 if (probeError != null) {
@@ -1372,7 +1403,11 @@ private fun BatchImportDialog(
     val parsedUrls = remember(rawText) {
         rawText.lines()
             .map { it.trim() }
-            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .filter {
+                it.startsWith("http://", true) ||
+                    it.startsWith("https://", true) ||
+                    it.startsWith("magnet:", true)
+            }
             .distinct()
     }
 

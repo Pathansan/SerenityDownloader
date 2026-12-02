@@ -60,22 +60,31 @@ class MainActivity : ComponentActivity() {
     private fun checkClipboardForUrl() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
-        if (!text.isNullOrBlank() &&
-            (text.startsWith("http://", true) || text.startsWith("https://", true))
-        ) {
+        if (!text.isNullOrBlank() && isSupportedUri(text)) {
             viewModel.setClipboardUrl(text)
         }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            val uriStr = intent.data.toString()
+            if (isSupportedUri(uriStr)) {
+                viewModel.openDraft(PendingDownloadDraft(url = uriStr))
+                return
+            }
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-            if (!sharedText.isNullOrBlank() &&
-                (sharedText.startsWith("http://", true) || sharedText.startsWith("https://", true))
-            ) {
+            if (!sharedText.isNullOrBlank() && isSupportedUri(sharedText)) {
                 viewModel.openDraft(PendingDownloadDraft(url = sharedText))
             }
         }
+    }
+
+    private fun isSupportedUri(text: String): Boolean {
+        return text.startsWith("http://", true) ||
+            text.startsWith("https://", true) ||
+            text.startsWith("magnet:", true)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

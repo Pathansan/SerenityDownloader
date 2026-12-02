@@ -42,6 +42,7 @@ class DownloadCoordinator(
 
     private val probe = HttpMetadataProbe(okHttpClient)
     private val downloader = MultiThreadDownloader(context, okHttpClient, dao, probe, preferences)
+    private val torrentDownloader = TorrentDownloader(context, okHttpClient, dao, preferences)
 
     private data class ActiveTask(
         val job: Job,
@@ -120,12 +121,18 @@ class DownloadCoordinator(
         val effectiveFolderUri = targetFolderUri ?: settings.defaultSaveFolderUri
         val effectiveFolderLabel = targetFolderLabel ?: settings.defaultSaveFolderLabel
 
-        val resolvedName = if (!customFileName.isNullOrBlank()) {
-            customFileName.trim()
-        } else {
-            runCatching {
-                probe.probe(trimmedUrl, effectiveUa, referer).suggestedFileName
-            }.getOrElse { "download_${System.currentTimeMillis()}" }
+        val isTorrentSource = isTorrentUri(trimmedUrl)
+        val resolvedName = when {
+            !customFileName.isNullOrBlank() -> customFileName.trim()
+            trimmedUrl.startsWith("magnet:", ignoreCase = true) -> {
+                extractMagnetDisplayName(trimmedUrl) ?: "magnet_${System.currentTimeMillis()}"
+            }
+            isTorrentSource -> "torrent_${System.currentTimeMillis()}"
+            else -> {
+                runCatching {
+                    probe.probe(trimmedUrl, effectiveUa, referer).suggestedFileName
+                }.getOrElse { "download_${System.currentTimeMillis()}" }
+            }
         }
 
         val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
@@ -138,6 +145,7 @@ class DownloadCoordinator(
             fileName = destinationFile.name,
             destinationPath = destinationFile.absolutePath,
             threadCount = threadCount.coerceIn(1, 16),
+            isTorrent = isTorrentSource,
             targetFolderUri = effectiveFolderUri,
             targetFolderLabel = effectiveFolderLabel,
             userAgent = effectiveUa,
@@ -217,7 +225,11 @@ class DownloadCoordinator(
         val job = scope.launch {
             val item = dao.getDownloadById(downloadId) ?: return@launch
             try {
-                downloader.execute(item, pauseSignal, cancelSignal)
+                if (item.isTorrent || isTorrentUri(item.url)) {
+                    torrentDownloader.execute(item, pauseSignal, cancelSignal)
+                } else {
+                    downloader.execute(item, pauseSignal, cancelSignal)
+                }
             } finally {
                 activeTasks.remove(downloadId)
                 scheduleNextQueued()
@@ -323,5 +335,17 @@ class DownloadCoordinator(
             counter++
         }
         return candidate
+    }
+
+    private fun isTorrentUri(uri: String): Boolean {
+        val lower = uri.lowercase()
+        return lower.startsWith("magnet:") ||
+            lower.substringBefore('?').endsWith(".torrent") ||
+            lower.startsWith("content://")
+    }
+
+    private fun extractMagnetDisplayName(magnetUri: String): String? {
+        val dn = android.net.Uri.parse(magnetUri).getQueryParameter("dn")
+        return dn?.takeIf { it.isNotBlank() }
     }
 }
