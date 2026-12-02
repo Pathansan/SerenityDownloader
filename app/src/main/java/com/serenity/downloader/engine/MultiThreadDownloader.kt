@@ -1,9 +1,11 @@
 package com.serenity.downloader.engine
 
+import android.content.Context
 import com.serenity.downloader.data.DownloadChunk
 import com.serenity.downloader.data.DownloadDao
 import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
+import com.serenity.downloader.util.DownloadFileHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -22,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class MultiThreadDownloader(
+    private val context: Context,
     private val client: OkHttpClient,
     private val dao: DownloadDao,
     private val probe: HttpMetadataProbe
@@ -29,6 +32,7 @@ class MultiThreadDownloader(
     companion object {
         private const val BUFFER_SIZE = 16 * 1024
         private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
+        private const val MAX_RETRIES = 2
     }
 
     suspend fun execute(
@@ -164,12 +168,18 @@ class MultiThreadDownloader(
                     )
                 }
                 else -> {
+                    val publicUri = DownloadFileHelper.exportToPublicDownloads(
+                        context = context,
+                        sourcePath = currentItem.destinationPath,
+                        fileName = currentItem.fileName
+                    )
                     dao.updateDownload(
                         currentItem.copy(
                             totalBytes = if (currentItem.totalBytes > 0L) currentItem.totalBytes else finalBytes,
                             downloadedBytes = finalBytes,
                             speedBytesPerSec = 0L,
                             status = DownloadStatus.COMPLETED,
+                            publicUri = publicUri,
                             updatedAt = System.currentTimeMillis()
                         )
                     )
@@ -219,33 +229,49 @@ class MultiThreadDownloader(
         pauseSignal: AtomicBoolean,
         cancelSignal: AtomicBoolean
     ) {
-        val startFrom = chunkPos.get()
-        if (chunk.endByte >= 0 && startFrom > chunk.endByte) return
+        var attempt = 0
+        var lastError: IOException? = null
+        while (attempt <= MAX_RETRIES && !pauseSignal.get() && !cancelSignal.get()) {
+            try {
+                val startFrom = chunkPos.get()
+                if (chunk.endByte >= 0 && startFrom > chunk.endByte) return
 
-        val requestBuilder = Request.Builder().url(url)
-        if (supportsRange && chunk.endByte >= 0) {
-            requestBuilder.addHeader("Range", "bytes=$startFrom-${chunk.endByte}")
-        }
+                val requestBuilder = Request.Builder().url(url)
+                if (supportsRange && chunk.endByte >= 0) {
+                    requestBuilder.addHeader("Range", "bytes=$startFrom-${chunk.endByte}")
+                }
 
-        client.newCall(requestBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful && response.code != 206) {
-                throw IOException("HTTP ${response.code}: ${response.message}")
-            }
-            val body = response.body ?: throw IOException("Empty response body")
-            val buffer = ByteArray(BUFFER_SIZE)
+                client.newCall(requestBuilder.build()).execute().use { response ->
+                    if (!response.isSuccessful && response.code != 206) {
+                        throw IOException("HTTP ${response.code}: ${response.message}")
+                    }
+                    val body = response.body ?: throw IOException("Empty response body")
+                    val buffer = ByteArray(BUFFER_SIZE)
 
-            RandomAccessFile(outputFile, "rw").use { raf ->
-                raf.seek(if (supportsRange) startFrom else 0L)
-                body.byteStream().use { input ->
-                    while (!pauseSignal.get() && !cancelSignal.get()) {
-                        val bytesRead = input.read(buffer)
-                        if (bytesRead == -1) break
-                        raf.write(buffer, 0, bytesRead)
-                        chunkPos.addAndGet(bytesRead.toLong())
-                        totalDownloaded.addAndGet(bytesRead.toLong())
+                    RandomAccessFile(outputFile, "rw").use { raf ->
+                        raf.seek(if (supportsRange) startFrom else 0L)
+                        body.byteStream().use { input ->
+                            while (!pauseSignal.get() && !cancelSignal.get()) {
+                                val bytesRead = input.read(buffer)
+                                if (bytesRead == -1) break
+                                raf.write(buffer, 0, bytesRead)
+                                chunkPos.addAndGet(bytesRead.toLong())
+                                totalDownloaded.addAndGet(bytesRead.toLong())
+                            }
+                        }
                     }
                 }
+                return
+            } catch (ioe: IOException) {
+                lastError = ioe
+                attempt++
+                if (attempt <= MAX_RETRIES && !pauseSignal.get() && !cancelSignal.get()) {
+                    Thread.sleep(attempt * 1_000L)
+                }
             }
+        }
+        if (lastError != null && !pauseSignal.get() && !cancelSignal.get()) {
+            throw lastError
         }
     }
 }

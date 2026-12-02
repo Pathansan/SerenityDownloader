@@ -1,6 +1,8 @@
 package com.serenity.downloader
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -18,7 +20,8 @@ import com.serenity.downloader.ui.theme.SerenityTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: SerenityViewModel by viewModels {
-        SerenityViewModel.Factory((application as SerenityApplication).coordinator)
+        val app = application as SerenityApplication
+        SerenityViewModel.Factory(app.coordinator, app.preferences)
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -41,6 +44,23 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            checkClipboardForUrl()
+        }
+    }
+
+    private fun checkClipboardForUrl() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+        if (!text.isNullOrBlank() &&
+            (text.startsWith("http://", true) || text.startsWith("https://", true))
+        ) {
+            viewModel.setClipboardUrl(text)
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import com.serenity.downloader.data.DownloadDao
 import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
+import com.serenity.downloader.data.SerenityPreferences
 import com.serenity.downloader.service.DownloadForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class DownloadCoordinator(
     private val context: Context,
-    private val dao: DownloadDao
+    private val dao: DownloadDao,
+    private val preferences: SerenityPreferences
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -34,7 +36,7 @@ class DownloadCoordinator(
         .build()
 
     private val probe = HttpMetadataProbe(okHttpClient)
-    private val downloader = MultiThreadDownloader(okHttpClient, dao, probe)
+    private val downloader = MultiThreadDownloader(context, okHttpClient, dao, probe)
 
     private data class ActiveTask(
         val job: Job,
@@ -69,11 +71,46 @@ class DownloadCoordinator(
         )
 
         val id = dao.insertDownload(item)
-        startDownload(id)
+        scheduleNextQueued()
         return id
     }
 
     fun startDownload(downloadId: Long) {
+        scope.launch {
+            dao.getDownloadById(downloadId)?.let { item ->
+                if (item.status != DownloadStatus.QUEUED && item.status != DownloadStatus.DOWNLOADING) {
+                    dao.updateDownload(
+                        item.copy(
+                            status = DownloadStatus.QUEUED,
+                            errorMessage = null,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+            scheduleNextQueued()
+        }
+    }
+
+    fun scheduleNextQueued() {
+        scope.launch {
+            val settings = preferences.settings.value
+            if (!NetworkPolicy.canDownload(context, settings.wifiOnly)) {
+                return@launch
+            }
+
+            val queued = dao.getDownloadsByStatus(DownloadStatus.QUEUED)
+                .sortedBy { it.createdAt }
+
+            for (item in queued) {
+                if (activeTasks.size >= settings.maxConcurrentDownloads) break
+                if (activeTasks.containsKey(item.id)) continue
+                launchTask(item.id)
+            }
+        }
+    }
+
+    private fun launchTask(downloadId: Long) {
         if (activeTasks.containsKey(downloadId)) return
 
         val pauseSignal = AtomicBoolean(false)
@@ -84,6 +121,7 @@ class DownloadCoordinator(
                 downloader.execute(item, pauseSignal, cancelSignal)
             } finally {
                 activeTasks.remove(downloadId)
+                scheduleNextQueued()
             }
         }
         activeTasks[downloadId] = ActiveTask(job, pauseSignal, cancelSignal)
@@ -135,6 +173,7 @@ class DownloadCoordinator(
                 File(item.destinationPath).delete()
             }
             dao.deleteDownload(downloadId)
+            scheduleNextQueued()
         }
     }
 

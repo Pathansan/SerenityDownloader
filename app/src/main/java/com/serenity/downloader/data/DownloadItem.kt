@@ -16,6 +16,7 @@ data class DownloadItem(
     val threadCount: Int = 4,
     val supportsRange: Boolean = false,
     val status: DownloadStatus = DownloadStatus.QUEUED,
+    val publicUri: String? = null,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()

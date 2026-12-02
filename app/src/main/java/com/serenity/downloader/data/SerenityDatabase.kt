@@ -17,7 +17,7 @@ class DownloadConverters {
 
 @Database(
     entities = [DownloadItem::class, DownloadChunk::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(DownloadConverters::class)
@@ -34,7 +34,7 @@ abstract class SerenityDatabase : RoomDatabase() {
                     context.applicationContext,
                     SerenityDatabase::class.java,
                     "serenity_downloader.db"
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration().build().also { instance = it }
             }
         }
     }
