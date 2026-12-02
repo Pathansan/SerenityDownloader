@@ -3,7 +3,11 @@ package com.serenity.downloader.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
@@ -275,6 +280,7 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
                     onClipboardDetectionChange = viewModel::updateClipboardDetection,
                     onAutoExportChange = viewModel::updateAutoExport,
                     onUserAgentPresetChange = viewModel::updateUserAgentPreset,
+                    onDefaultSaveFolderChange = viewModel::updateDefaultSaveFolder,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -285,9 +291,11 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
         AddDownloadDialog(
             draft = draft,
             defaultThreads = state.settings.defaultThreads,
+            defaultFolderUri = state.settings.defaultSaveFolderUri,
+            defaultFolderLabel = state.settings.defaultSaveFolderLabel,
             onDismiss = viewModel::clearDraft,
-            onConfirm = { url, fileName, threads, ua, referer ->
-                viewModel.addDownload(url, fileName, threads, ua, referer)
+            onConfirm = { url, fileName, threads, ua, referer, folderUri, folderLabel ->
+                viewModel.addDownload(url, fileName, threads, ua, referer, folderUri, folderLabel)
                 viewModel.clearDraft()
                 currentTab = SerenityTab.DOWNLOADS
             }
@@ -617,15 +625,43 @@ private fun DownloadCard(
 private fun AddDownloadDialog(
     draft: PendingDownloadDraft,
     defaultThreads: Int,
+    defaultFolderUri: String?,
+    defaultFolderLabel: String?,
     onDismiss: () -> Unit,
-    onConfirm: (url: String, fileName: String?, threads: Int, userAgent: String?, referer: String?) -> Unit
+    onConfirm: (
+        url: String,
+        fileName: String?,
+        threads: Int,
+        userAgent: String?,
+        referer: String?,
+        targetFolderUri: String?,
+        targetFolderLabel: String?
+    ) -> Unit
 ) {
+    val context = LocalContext.current
     var url by remember(draft) { mutableStateOf(draft.url) }
     var fileName by remember(draft) { mutableStateOf(draft.fileName) }
     var threads by remember { mutableFloatStateOf(defaultThreads.toFloat()) }
     var showAdvanced by remember { mutableStateOf(false) }
     var userAgent by remember(draft) { mutableStateOf(draft.userAgent) }
     var referer by remember(draft) { mutableStateOf(draft.referer) }
+    var chosenFolderUri by remember { mutableStateOf(defaultFolderUri) }
+    var chosenFolderLabel by remember { mutableStateOf(defaultFolderLabel) }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            chosenFolderUri = uri.toString()
+            chosenFolderLabel = DownloadFileHelper.formatTreeLabel(uri)
+        }
+    }
 
     val isValidUrl = url.trim().startsWith("http://", ignoreCase = true) ||
         url.trim().startsWith("https://", ignoreCase = true)
@@ -654,6 +690,40 @@ private fun AddDownloadDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { folderPickerLauncher.launch(null) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Save to",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = chosenFolderLabel ?: "Downloads/Serenity (Default)",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.FolderOpen,
+                            contentDescription = "Choose folder",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
                 Column {
                     Text(
                         text = "Threads: ${threads.roundToInt()}",
@@ -713,7 +783,9 @@ private fun AddDownloadDialog(
                         fileName.trim().ifBlank { null },
                         threads.roundToInt(),
                         userAgent.trim().ifBlank { null },
-                        referer.trim().ifBlank { null }
+                        referer.trim().ifBlank { null },
+                        chosenFolderUri,
+                        chosenFolderLabel
                     )
                 }
             ) {
@@ -764,6 +836,7 @@ private fun DownloadDetailsDialog(
                 )
                 DetailRow("Threads", "${item.threadCount} (Range: ${if (item.supportsRange) "Yes" else "No"})")
                 DetailRow("Created", createdStr)
+                DetailRow("Save Folder", item.targetFolderLabel ?: "Downloads/Serenity")
                 DetailRow("URL", item.url)
                 DetailRow("Saved Path", item.destinationPath)
                 if (!item.errorMessage.isNullOrBlank()) {
@@ -815,8 +888,24 @@ private fun SettingsTabContent(
     onClipboardDetectionChange: (Boolean) -> Unit,
     onAutoExportChange: (Boolean) -> Unit,
     onUserAgentPresetChange: (UserAgentPreset) -> Unit,
+    onDefaultSaveFolderChange: (uri: String?, label: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            onDefaultSaveFolderChange(uri.toString(), DownloadFileHelper.formatTreeLabel(uri))
+        }
+    }
+
     val speedOptions = listOf(
         0 to "Unlimited",
         512 to "512 KB/s",
@@ -926,6 +1015,39 @@ private fun SettingsTabContent(
             checked = settings.autoExportToDownloads,
             onCheckedChange = onAutoExportChange
         )
+
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Default save folder", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = settings.defaultSaveFolderLabel ?: "Downloads/Serenity (Default)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row {
+                    if (settings.defaultSaveFolderUri != null) {
+                        TextButton(onClick = { onDefaultSaveFolderChange(null, null) }) {
+                            Text("Reset")
+                        }
+                    }
+                    TextButton(onClick = { folderPickerLauncher.launch(null) }) {
+                        Text("Choose")
+                    }
+                }
+            }
+        }
 
         Column {
             Text(

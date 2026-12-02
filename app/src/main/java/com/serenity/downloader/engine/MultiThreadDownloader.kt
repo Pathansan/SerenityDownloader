@@ -175,12 +175,15 @@ class MultiThreadDownloader(
                     )
                 }
                 else -> {
-                    val shouldExport = preferences.settings.value.autoExportToDownloads
+                    val settings = preferences.settings.value
+                    val targetFolderUri = currentItem.targetFolderUri ?: settings.defaultSaveFolderUri
+                    val shouldExport = !targetFolderUri.isNullOrBlank() || settings.autoExportToDownloads
                     val publicUri = if (shouldExport) {
-                        DownloadFileHelper.exportToPublicDownloads(
+                        DownloadFileHelper.exportCompletedFile(
                             context = context,
                             sourcePath = currentItem.destinationPath,
-                            fileName = currentItem.fileName
+                            fileName = currentItem.fileName,
+                            targetFolderUri = targetFolderUri
                         )
                     } else {
                         null

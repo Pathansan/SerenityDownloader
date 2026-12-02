@@ -53,11 +53,17 @@ class DownloadCoordinator(
         customFileName: String?,
         threadCount: Int,
         userAgent: String? = null,
-        referer: String? = null
+        referer: String? = null,
+        targetFolderUri: String? = null,
+        targetFolderLabel: String? = null
     ): Long {
         val trimmedUrl = url.trim()
+        val settings = preferences.settings.value
         val effectiveUa = userAgent?.takeIf { it.isNotBlank() }
-            ?: preferences.settings.value.userAgentPreset.value
+            ?: settings.userAgentPreset.value
+        val effectiveFolderUri = targetFolderUri ?: settings.defaultSaveFolderUri
+        val effectiveFolderLabel = targetFolderLabel ?: settings.defaultSaveFolderLabel
+
         val resolvedName = if (!customFileName.isNullOrBlank()) {
             customFileName.trim()
         } else {
@@ -76,6 +82,8 @@ class DownloadCoordinator(
             fileName = destinationFile.name,
             destinationPath = destinationFile.absolutePath,
             threadCount = threadCount.coerceIn(1, 16),
+            targetFolderUri = effectiveFolderUri,
+            targetFolderLabel = effectiveFolderLabel,
             userAgent = effectiveUa,
             referer = referer?.takeIf { it.isNotBlank() },
             status = DownloadStatus.QUEUED

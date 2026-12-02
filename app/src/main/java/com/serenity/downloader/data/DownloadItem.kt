@@ -17,6 +17,8 @@ data class DownloadItem(
     val supportsRange: Boolean = false,
     val status: DownloadStatus = DownloadStatus.QUEUED,
     val publicUri: String? = null,
+    val targetFolderUri: String? = null,
+    val targetFolderLabel: String? = null,
     val userAgent: String? = null,
     val referer: String? = null,
     val errorMessage: String? = null,

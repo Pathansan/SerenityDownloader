@@ -25,7 +25,9 @@ data class SerenitySettings(
     val maxRetries: Int = 2,
     val clipboardDetection: Boolean = true,
     val autoExportToDownloads: Boolean = true,
-    val userAgentPreset: UserAgentPreset = UserAgentPreset.ANDROID_CHROME
+    val userAgentPreset: UserAgentPreset = UserAgentPreset.ANDROID_CHROME,
+    val defaultSaveFolderUri: String? = null,
+    val defaultSaveFolderLabel: String? = null
 )
 
 class SerenityPreferences(context: Context) {
@@ -47,7 +49,9 @@ class SerenityPreferences(context: Context) {
             maxRetries = prefs.getInt(KEY_MAX_RETRIES, 2).coerceIn(0, 5),
             clipboardDetection = prefs.getBoolean(KEY_CLIPBOARD_DETECTION, true),
             autoExportToDownloads = prefs.getBoolean(KEY_AUTO_EXPORT, true),
-            userAgentPreset = uaPreset
+            userAgentPreset = uaPreset,
+            defaultSaveFolderUri = prefs.getString(KEY_SAVE_FOLDER_URI, null),
+            defaultSaveFolderLabel = prefs.getString(KEY_SAVE_FOLDER_LABEL, null)
         )
     }
 
@@ -95,6 +99,17 @@ class SerenityPreferences(context: Context) {
         _settings.value = _settings.value.copy(userAgentPreset = preset)
     }
 
+    fun setDefaultSaveFolder(uri: String?, label: String?) {
+        prefs.edit()
+            .putString(KEY_SAVE_FOLDER_URI, uri)
+            .putString(KEY_SAVE_FOLDER_LABEL, label)
+            .apply()
+        _settings.value = _settings.value.copy(
+            defaultSaveFolderUri = uri,
+            defaultSaveFolderLabel = label
+        )
+    }
+
     private companion object {
         const val KEY_MAX_CONCURRENT = "max_concurrent_downloads"
         const val KEY_WIFI_ONLY = "wifi_only"
@@ -104,5 +119,7 @@ class SerenityPreferences(context: Context) {
         const val KEY_CLIPBOARD_DETECTION = "clipboard_detection"
         const val KEY_AUTO_EXPORT = "auto_export"
         const val KEY_UA_PRESET = "user_agent_preset"
+        const val KEY_SAVE_FOLDER_URI = "save_folder_uri"
+        const val KEY_SAVE_FOLDER_LABEL = "save_folder_label"
     }
 }

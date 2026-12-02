@@ -151,16 +151,27 @@ class SerenityViewModel(
     fun updateClipboardDetection(enabled: Boolean) = preferences.setClipboardDetection(enabled)
     fun updateAutoExport(enabled: Boolean) = preferences.setAutoExportToDownloads(enabled)
     fun updateUserAgentPreset(preset: UserAgentPreset) = preferences.setUserAgentPreset(preset)
+    fun updateDefaultSaveFolder(uri: String?, label: String?) = preferences.setDefaultSaveFolder(uri, label)
 
     fun addDownload(
         url: String,
         fileName: String?,
         threads: Int,
         userAgent: String? = null,
-        referer: String? = null
+        referer: String? = null,
+        targetFolderUri: String? = null,
+        targetFolderLabel: String? = null
     ) {
         viewModelScope.launch {
-            coordinator.enqueue(url, fileName, threads, userAgent, referer)
+            coordinator.enqueue(
+                url = url,
+                customFileName = fileName,
+                threadCount = threads,
+                userAgent = userAgent,
+                referer = referer,
+                targetFolderUri = targetFolderUri,
+                targetFolderLabel = targetFolderLabel
+            )
         }
     }
 
