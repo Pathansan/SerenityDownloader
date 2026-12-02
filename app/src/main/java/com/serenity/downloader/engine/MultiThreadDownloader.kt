@@ -5,6 +5,7 @@ import com.serenity.downloader.data.DownloadChunk
 import com.serenity.downloader.data.DownloadDao
 import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
+import com.serenity.downloader.data.SerenityPreferences
 import com.serenity.downloader.util.DownloadFileHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,12 +28,12 @@ class MultiThreadDownloader(
     private val context: Context,
     private val client: OkHttpClient,
     private val dao: DownloadDao,
-    private val probe: HttpMetadataProbe
+    private val probe: HttpMetadataProbe,
+    private val preferences: SerenityPreferences
 ) {
     companion object {
         private const val BUFFER_SIZE = 16 * 1024
         private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
-        private const val MAX_RETRIES = 2
     }
 
     suspend fun execute(
@@ -44,7 +45,11 @@ class MultiThreadDownloader(
         try {
             // Probe remote metadata if we don't have totalBytes yet
             if (currentItem.totalBytes <= 0L) {
-                val metadata = probe.probe(currentItem.url)
+                val metadata = probe.probe(
+                    url = currentItem.url,
+                    userAgent = currentItem.userAgent,
+                    referer = currentItem.referer
+                )
                 currentItem = currentItem.copy(
                     totalBytes = metadata.contentLength,
                     supportsRange = metadata.supportsRange,
@@ -119,12 +124,14 @@ class MultiThreadDownloader(
 
                 try {
                     val activeChunks = chunks.filterNot { it.isCompleted }
+                    val chunkCount = activeChunks.size.coerceAtLeast(1)
                     activeChunks.map { chunk ->
                         async(Dispatchers.IO) {
                             downloadChunk(
-                                url = currentItem.url,
+                                item = currentItem,
                                 outputFile = outputFile,
                                 chunk = chunk,
+                                activeThreadCount = chunkCount,
                                 supportsRange = currentItem.supportsRange && currentItem.totalBytes > 0L,
                                 chunkPos = chunkPositions.getValue(chunk.chunkIndex),
                                 totalDownloaded = totalDownloaded,
@@ -168,11 +175,16 @@ class MultiThreadDownloader(
                     )
                 }
                 else -> {
-                    val publicUri = DownloadFileHelper.exportToPublicDownloads(
-                        context = context,
-                        sourcePath = currentItem.destinationPath,
-                        fileName = currentItem.fileName
-                    )
+                    val shouldExport = preferences.settings.value.autoExportToDownloads
+                    val publicUri = if (shouldExport) {
+                        DownloadFileHelper.exportToPublicDownloads(
+                            context = context,
+                            sourcePath = currentItem.destinationPath,
+                            fileName = currentItem.fileName
+                        )
+                    } else {
+                        null
+                    }
                     dao.updateDownload(
                         currentItem.copy(
                             totalBytes = if (currentItem.totalBytes > 0L) currentItem.totalBytes else finalBytes,
@@ -220,23 +232,31 @@ class MultiThreadDownloader(
     }
 
     private fun downloadChunk(
-        url: String,
+        item: DownloadItem,
         outputFile: File,
         chunk: DownloadChunk,
+        activeThreadCount: Int,
         supportsRange: Boolean,
         chunkPos: AtomicLong,
         totalDownloaded: AtomicLong,
         pauseSignal: AtomicBoolean,
         cancelSignal: AtomicBoolean
     ) {
+        val maxRetries = preferences.settings.value.maxRetries
         var attempt = 0
         var lastError: IOException? = null
-        while (attempt <= MAX_RETRIES && !pauseSignal.get() && !cancelSignal.get()) {
+        while (attempt <= maxRetries && !pauseSignal.get() && !cancelSignal.get()) {
             try {
                 val startFrom = chunkPos.get()
                 if (chunk.endByte >= 0 && startFrom > chunk.endByte) return
 
-                val requestBuilder = Request.Builder().url(url)
+                val requestBuilder = Request.Builder().url(item.url)
+                if (!item.userAgent.isNullOrBlank()) {
+                    requestBuilder.addHeader("User-Agent", item.userAgent)
+                }
+                if (!item.referer.isNullOrBlank()) {
+                    requestBuilder.addHeader("Referer", item.referer)
+                }
                 if (supportsRange && chunk.endByte >= 0) {
                     requestBuilder.addHeader("Range", "bytes=$startFrom-${chunk.endByte}")
                 }
@@ -251,12 +271,29 @@ class MultiThreadDownloader(
                     RandomAccessFile(outputFile, "rw").use { raf ->
                         raf.seek(if (supportsRange) startFrom else 0L)
                         body.byteStream().use { input ->
+                            var windowStart = System.currentTimeMillis()
+                            var windowBytes = 0L
                             while (!pauseSignal.get() && !cancelSignal.get()) {
                                 val bytesRead = input.read(buffer)
                                 if (bytesRead == -1) break
                                 raf.write(buffer, 0, bytesRead)
                                 chunkPos.addAndGet(bytesRead.toLong())
                                 totalDownloaded.addAndGet(bytesRead.toLong())
+
+                                val limitKbps = preferences.settings.value.speedLimitKbps
+                                if (limitKbps > 0) {
+                                    windowBytes += bytesRead
+                                    val perThreadBytesPerSec = ((limitKbps * 1024L) / activeThreadCount).coerceAtLeast(1024L)
+                                    val expectedMs = (windowBytes * 1000L) / perThreadBytesPerSec
+                                    val elapsedMs = System.currentTimeMillis() - windowStart
+                                    if (expectedMs > elapsedMs) {
+                                        Thread.sleep((expectedMs - elapsedMs).coerceAtMost(500L))
+                                    }
+                                    if (elapsedMs >= 1_000L) {
+                                        windowStart = System.currentTimeMillis()
+                                        windowBytes = 0L
+                                    }
+                                }
                             }
                         }
                     }
@@ -265,7 +302,7 @@ class MultiThreadDownloader(
             } catch (ioe: IOException) {
                 lastError = ioe
                 attempt++
-                if (attempt <= MAX_RETRIES && !pauseSignal.get() && !cancelSignal.get()) {
+                if (attempt <= maxRetries && !pauseSignal.get() && !cancelSignal.get()) {
                     Thread.sleep(attempt * 1_000L)
                 }
             }

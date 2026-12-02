@@ -15,14 +15,19 @@ data class RemoteFileMetadata(
 
 class HttpMetadataProbe(private val client: OkHttpClient) {
 
-    suspend fun probe(url: String): RemoteFileMetadata = withContext(Dispatchers.IO) {
-        val headRequest = Request.Builder()
+    suspend fun probe(
+        url: String,
+        userAgent: String? = null,
+        referer: String? = null
+    ): RemoteFileMetadata = withContext(Dispatchers.IO) {
+        val headBuilder = Request.Builder()
             .url(url)
             .head()
-            .build()
+        if (!userAgent.isNullOrBlank()) headBuilder.addHeader("User-Agent", userAgent)
+        if (!referer.isNullOrBlank()) headBuilder.addHeader("Referer", referer)
 
         runCatching {
-            client.newCall(headRequest).execute().use { response ->
+            client.newCall(headBuilder.build()).execute().use { response ->
                 if (response.isSuccessful) {
                     val length = response.header("Content-Length")?.toLongOrNull() ?: -1L
                     val acceptRanges = response.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
@@ -35,13 +40,14 @@ class HttpMetadataProbe(private val client: OkHttpClient) {
         }
 
         // Fallback: probe with Range: bytes=0-0 for servers that block HEAD or omit Content-Length on HEAD
-        val rangeRequest = Request.Builder()
+        val rangeBuilder = Request.Builder()
             .url(url)
             .addHeader("Range", "bytes=0-0")
             .get()
-            .build()
+        if (!userAgent.isNullOrBlank()) rangeBuilder.addHeader("User-Agent", userAgent)
+        if (!referer.isNullOrBlank()) rangeBuilder.addHeader("Referer", referer)
 
-        client.newCall(rangeRequest).execute().use { response ->
+        client.newCall(rangeBuilder.build()).execute().use { response ->
             val contentRange = response.header("Content-Range")
             val totalFromRange = contentRange?.substringAfterLast('/')?.toLongOrNull()
             val length = totalFromRange ?: response.header("Content-Length")?.toLongOrNull() ?: -1L

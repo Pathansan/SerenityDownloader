@@ -7,6 +7,7 @@ import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
 import com.serenity.downloader.data.SerenityPreferences
 import com.serenity.downloader.data.SerenitySettings
+import com.serenity.downloader.data.UserAgentPreset
 import com.serenity.downloader.engine.DownloadCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,13 +19,26 @@ import kotlinx.coroutines.launch
 enum class DownloadFilter(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
-    COMPLETED("Completed")
+    PAUSED("Paused"),
+    COMPLETED("Completed"),
+    FAILED("Failed")
 }
+
+data class PendingDownloadDraft(
+    val url: String = "",
+    val fileName: String = "",
+    val userAgent: String = "",
+    val referer: String = ""
+)
 
 data class SerenityUiState(
     val downloads: List<DownloadItem> = emptyList(),
+    val totalCount: Int = 0,
+    val activeCount: Int = 0,
+    val completedBytesTotal: Long = 0L,
     val selectedFilter: DownloadFilter = DownloadFilter.ALL,
-    val prefillUrl: String? = null,
+    val searchQuery: String = "",
+    val pendingDraft: PendingDownloadDraft? = null,
     val clipboardUrl: String? = null,
     val settings: SerenitySettings = SerenitySettings()
 )
@@ -35,30 +49,64 @@ class SerenityViewModel(
 ) : ViewModel() {
 
     private val selectedFilter = MutableStateFlow(DownloadFilter.ALL)
-    private val prefillUrl = MutableStateFlow<String?>(null)
+    private val searchQuery = MutableStateFlow("")
+    private val pendingDraft = MutableStateFlow<PendingDownloadDraft?>(null)
     private val clipboardUrl = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<SerenityUiState> = combine(
         coordinator.downloads,
         selectedFilter,
-        prefillUrl,
+        searchQuery,
+        pendingDraft,
         clipboardUrl,
         preferences.settings
-    ) { items, filter, sharedUrl, clipUrl, settings ->
-        val filtered = when (filter) {
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val items = values[0] as List<DownloadItem>
+        val filter = values[1] as DownloadFilter
+        val query = values[2] as String
+        val draft = values[3] as PendingDownloadDraft?
+        val clipUrl = values[4] as String?
+        val settings = values[5] as SerenitySettings
+
+        val byFilter = when (filter) {
             DownloadFilter.ALL -> items
             DownloadFilter.ACTIVE -> items.filter {
-                it.status == DownloadStatus.DOWNLOADING ||
-                    it.status == DownloadStatus.QUEUED ||
-                    it.status == DownloadStatus.PAUSED
+                it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
             }
+            DownloadFilter.PAUSED -> items.filter { it.status == DownloadStatus.PAUSED }
             DownloadFilter.COMPLETED -> items.filter { it.status == DownloadStatus.COMPLETED }
+            DownloadFilter.FAILED -> items.filter {
+                it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELLED
+            }
         }
+
+        val trimmedQuery = query.trim()
+        val filtered = if (trimmedQuery.isEmpty()) {
+            byFilter
+        } else {
+            byFilter.filter {
+                it.fileName.contains(trimmedQuery, ignoreCase = true) ||
+                    it.url.contains(trimmedQuery, ignoreCase = true)
+            }
+        }
+
+        val activeCount = items.count {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+        }
+        val completedBytes = items
+            .filter { it.status == DownloadStatus.COMPLETED && it.totalBytes > 0L }
+            .sumOf { it.totalBytes }
+
         SerenityUiState(
             downloads = filtered,
+            totalCount = items.size,
+            activeCount = activeCount,
+            completedBytesTotal = completedBytes,
             selectedFilter = filter,
-            prefillUrl = sharedUrl,
-            clipboardUrl = clipUrl,
+            searchQuery = query,
+            pendingDraft = draft,
+            clipboardUrl = if (settings.clipboardDetection) clipUrl else null,
             settings = settings
         )
     }.stateIn(
@@ -71,8 +119,16 @@ class SerenityViewModel(
         selectedFilter.value = filter
     }
 
-    fun setPrefillUrl(url: String?) {
-        prefillUrl.value = url
+    fun setSearchQuery(query: String) {
+        searchQuery.value = query
+    }
+
+    fun openDraft(draft: PendingDownloadDraft) {
+        pendingDraft.value = draft
+    }
+
+    fun clearDraft() {
+        pendingDraft.value = null
     }
 
     fun setClipboardUrl(url: String?) {
@@ -89,13 +145,22 @@ class SerenityViewModel(
         if (!enabled) coordinator.scheduleNextQueued()
     }
 
-    fun updateDefaultThreads(value: Int) {
-        preferences.setDefaultThreads(value)
-    }
+    fun updateDefaultThreads(value: Int) = preferences.setDefaultThreads(value)
+    fun updateSpeedLimitKbps(kbps: Int) = preferences.setSpeedLimitKbps(kbps)
+    fun updateMaxRetries(retries: Int) = preferences.setMaxRetries(retries)
+    fun updateClipboardDetection(enabled: Boolean) = preferences.setClipboardDetection(enabled)
+    fun updateAutoExport(enabled: Boolean) = preferences.setAutoExportToDownloads(enabled)
+    fun updateUserAgentPreset(preset: UserAgentPreset) = preferences.setUserAgentPreset(preset)
 
-    fun addDownload(url: String, fileName: String?, threads: Int) {
+    fun addDownload(
+        url: String,
+        fileName: String?,
+        threads: Int,
+        userAgent: String? = null,
+        referer: String? = null
+    ) {
         viewModelScope.launch {
-            coordinator.enqueue(url, fileName, threads)
+            coordinator.enqueue(url, fileName, threads, userAgent, referer)
         }
     }
 
@@ -103,6 +168,9 @@ class SerenityViewModel(
     fun resume(id: Long) = coordinator.resumeDownload(id)
     fun cancel(id: Long) = coordinator.cancelDownload(id)
     fun delete(id: Long) = coordinator.deleteDownload(id)
+    fun pauseAll() = coordinator.pauseAll()
+    fun resumeAll() = coordinator.resumeAll()
+    fun clearCompleted() = coordinator.clearCompleted()
 
     class Factory(
         private val coordinator: DownloadCoordinator,

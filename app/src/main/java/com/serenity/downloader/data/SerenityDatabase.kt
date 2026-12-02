@@ -17,7 +17,7 @@ class DownloadConverters {
 
 @Database(
     entities = [DownloadItem::class, DownloadChunk::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(DownloadConverters::class)

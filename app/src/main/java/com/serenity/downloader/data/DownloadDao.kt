@@ -27,6 +27,9 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteDownload(id: Long)
 
+    @Query("DELETE FROM downloads WHERE status = :status")
+    suspend fun deleteDownloadsByStatus(status: DownloadStatus)
+
     @Query("SELECT * FROM download_chunks WHERE downloadId = :downloadId ORDER BY chunkIndex ASC")
     suspend fun getChunksForDownload(downloadId: Long): List<DownloadChunk>
 

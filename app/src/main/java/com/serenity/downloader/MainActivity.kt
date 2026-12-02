@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import com.serenity.downloader.ui.PendingDownloadDraft
 import com.serenity.downloader.ui.SerenityScreen
 import com.serenity.downloader.ui.SerenityViewModel
 import com.serenity.downloader.ui.theme.SerenityTheme
@@ -69,7 +70,7 @@ class MainActivity : ComponentActivity() {
             if (!sharedText.isNullOrBlank() &&
                 (sharedText.startsWith("http://", true) || sharedText.startsWith("https://", true))
             ) {
-                viewModel.setPrefillUrl(sharedText)
+                viewModel.openDraft(PendingDownloadDraft(url = sharedText))
             }
         }
     }

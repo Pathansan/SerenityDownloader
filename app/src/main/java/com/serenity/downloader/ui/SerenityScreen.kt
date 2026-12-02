@@ -4,9 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -24,22 +30,33 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -50,7 +67,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,143 +82,316 @@ import androidx.compose.ui.unit.dp
 import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
 import com.serenity.downloader.data.SerenitySettings
+import com.serenity.downloader.data.UserAgentPreset
 import com.serenity.downloader.util.DownloadFileHelper
 import com.serenity.downloader.util.Formatters
+import java.text.DateFormat
+import java.util.Date
 import kotlin.math.roundToInt
+
+private enum class SerenityTab(val label: String) {
+    DOWNLOADS("Downloads"),
+    BROWSER("Browser"),
+    SETTINGS("Settings")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SerenityScreen(viewModel: SerenityViewModel) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
-    var showAddDialog by remember { mutableStateOf(false) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.prefillUrl) {
-        if (!state.prefillUrl.isNullOrBlank()) {
-            showAddDialog = true
-        }
-    }
+    var currentTab by remember { mutableStateOf(SerenityTab.DOWNLOADS) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showOverflow by remember { mutableStateOf(false) }
+    var selectedDetailsItem by remember { mutableStateOf<DownloadItem?>(null) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Serenity Downloader", fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Multi-threaded HTTP/HTTPS manager",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = when (currentTab) {
+                                SerenityTab.DOWNLOADS -> "Serenity Downloader"
+                                SerenityTab.BROWSER -> "In-App Browser"
+                                SerenityTab.SETTINGS -> "Settings"
+                            },
+                            fontWeight = FontWeight.SemiBold
                         )
+                        if (currentTab == SerenityTab.DOWNLOADS) {
+                            Text(
+                                text = "${state.totalCount} files • ${Formatters.formatBytes(state.completedBytesTotal)} saved",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showSettingsSheet = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    if (currentTab == SerenityTab.DOWNLOADS) {
+                        IconButton(onClick = {
+                            showSearch = !showSearch
+                            if (!showSearch) viewModel.setSearchQuery("")
+                        }) {
+                            Icon(
+                                imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = "Search downloads"
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { showOverflow = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflow,
+                                onDismissRequest = { showOverflow = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Pause all") },
+                                    onClick = {
+                                        viewModel.pauseAll()
+                                        showOverflow = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Resume all") },
+                                    onClick = {
+                                        viewModel.resumeAll()
+                                        showOverflow = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Clear completed") },
+                                    onClick = {
+                                        viewModel.clearCompleted()
+                                        showOverflow = false
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = "Add download")
+            if (currentTab == SerenityTab.DOWNLOADS) {
+                FloatingActionButton(
+                    onClick = { viewModel.openDraft(PendingDownloadDraft()) }
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add download")
+                }
+            }
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = currentTab == SerenityTab.DOWNLOADS,
+                    onClick = { currentTab = SerenityTab.DOWNLOADS },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (state.activeCount > 0) {
+                                    Badge { Text("${state.activeCount}") }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = "Downloads")
+                        }
+                    },
+                    label = { Text(SerenityTab.DOWNLOADS.label) }
+                )
+                NavigationBarItem(
+                    selected = currentTab == SerenityTab.BROWSER,
+                    onClick = { currentTab = SerenityTab.BROWSER },
+                    icon = { Icon(Icons.Default.Language, contentDescription = "Browser") },
+                    label = { Text(SerenityTab.BROWSER.label) }
+                )
+                NavigationBarItem(
+                    selected = currentTab == SerenityTab.SETTINGS,
+                    onClick = { currentTab = SerenityTab.SETTINGS },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                    label = { Text(SerenityTab.SETTINGS.label) }
+                )
             }
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            val clipUrl = state.clipboardUrl
-            if (!clipUrl.isNullOrBlank()) {
-                ClipboardBanner(
-                    url = clipUrl,
-                    onDownload = {
-                        viewModel.setPrefillUrl(clipUrl)
+        when (currentTab) {
+            SerenityTab.DOWNLOADS -> {
+                DownloadsTabContent(
+                    state = state,
+                    showSearch = showSearch,
+                    onSearchChange = viewModel::setSearchQuery,
+                    onFilterChange = viewModel::setFilter,
+                    onDownloadClipboard = { url ->
+                        viewModel.openDraft(PendingDownloadDraft(url = url))
                         viewModel.setClipboardUrl(null)
                     },
-                    onDismiss = { viewModel.setClipboardUrl(null) }
+                    onDismissClipboard = { viewModel.setClipboardUrl(null) },
+                    onPause = viewModel::pause,
+                    onResume = viewModel::resume,
+                    onCancel = viewModel::cancel,
+                    onDelete = viewModel::delete,
+                    onOpen = { item ->
+                        if (!DownloadFileHelper.openDownloadedFile(context, item)) {
+                            Toast.makeText(
+                                context,
+                                "No app found to open ${item.fileName}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onCopyLink = { item -> copyToClipboard(context, item.url) },
+                    onSelectDetails = { item -> selectedDetailsItem = item },
+                    modifier = Modifier.padding(innerPadding)
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                DownloadFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = state.selectedFilter == filter,
-                        onClick = { viewModel.setFilter(filter) },
-                        label = { Text(filter.label) }
-                    )
-                }
+            SerenityTab.BROWSER -> {
+                BrowserScreen(
+                    userAgent = state.settings.userAgentPreset.value,
+                    onInterceptDownload = { intercepted ->
+                        viewModel.openDraft(
+                            PendingDownloadDraft(
+                                url = intercepted.url,
+                                fileName = intercepted.suggestedFileName.orEmpty(),
+                                userAgent = intercepted.userAgent.orEmpty(),
+                                referer = intercepted.referer.orEmpty()
+                            )
+                        )
+                    },
+                    modifier = Modifier.padding(innerPadding)
+                )
             }
 
-            if (state.downloads.isEmpty()) {
-                EmptyState(modifier = Modifier.fillMaxSize())
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(state.downloads, key = { it.id }) { item ->
-                        DownloadCard(
-                            item = item,
-                            onPause = { viewModel.pause(item.id) },
-                            onResume = { viewModel.resume(item.id) },
-                            onCancel = { viewModel.cancel(item.id) },
-                            onDelete = { viewModel.delete(item.id) },
-                            onOpen = {
-                                val opened = DownloadFileHelper.openDownloadedFile(context, item)
-                                if (!opened) {
-                                    Toast.makeText(
-                                        context,
-                                        "No app found to open ${item.fileName}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            onCopyLink = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Download URL", item.url))
-                                Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                    }
-                }
+            SerenityTab.SETTINGS -> {
+                SettingsTabContent(
+                    settings = state.settings,
+                    onWifiOnlyChange = viewModel::updateWifiOnly,
+                    onMaxConcurrentChange = viewModel::updateMaxConcurrent,
+                    onDefaultThreadsChange = viewModel::updateDefaultThreads,
+                    onSpeedLimitChange = viewModel::updateSpeedLimitKbps,
+                    onMaxRetriesChange = viewModel::updateMaxRetries,
+                    onClipboardDetectionChange = viewModel::updateClipboardDetection,
+                    onAutoExportChange = viewModel::updateAutoExport,
+                    onUserAgentPresetChange = viewModel::updateUserAgentPreset,
+                    modifier = Modifier.padding(innerPadding)
+                )
             }
         }
     }
 
-    if (showAddDialog) {
+    state.pendingDraft?.let { draft ->
         AddDownloadDialog(
-            initialUrl = state.prefillUrl.orEmpty(),
+            draft = draft,
             defaultThreads = state.settings.defaultThreads,
-            onDismiss = {
-                showAddDialog = false
-                viewModel.setPrefillUrl(null)
-            },
-            onConfirm = { url, fileName, threads ->
-                viewModel.addDownload(url, fileName, threads)
-                showAddDialog = false
-                viewModel.setPrefillUrl(null)
+            onDismiss = viewModel::clearDraft,
+            onConfirm = { url, fileName, threads, ua, referer ->
+                viewModel.addDownload(url, fileName, threads, ua, referer)
+                viewModel.clearDraft()
+                currentTab = SerenityTab.DOWNLOADS
             }
         )
     }
 
-    if (showSettingsSheet) {
-        SettingsBottomSheet(
-            settings = state.settings,
-            onMaxConcurrentChange = viewModel::updateMaxConcurrent,
-            onWifiOnlyChange = viewModel::updateWifiOnly,
-            onDefaultThreadsChange = viewModel::updateDefaultThreads,
-            onDismiss = { showSettingsSheet = false }
+    selectedDetailsItem?.let { item ->
+        DownloadDetailsDialog(
+            item = item,
+            onDismiss = { selectedDetailsItem = null },
+            onOpen = {
+                selectedDetailsItem = null
+                if (!DownloadFileHelper.openDownloadedFile(context, item)) {
+                    Toast.makeText(context, "No app found to open ${item.fileName}", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onCopyLink = {
+                copyToClipboard(context, item.url)
+            },
+            onRestart = {
+                selectedDetailsItem = null
+                viewModel.resume(item.id)
+            }
         )
+    }
+}
+
+@Composable
+private fun DownloadsTabContent(
+    state: SerenityUiState,
+    showSearch: Boolean,
+    onSearchChange: (String) -> Unit,
+    onFilterChange: (DownloadFilter) -> Unit,
+    onDownloadClipboard: (String) -> Unit,
+    onDismissClipboard: () -> Unit,
+    onPause: (Long) -> Unit,
+    onResume: (Long) -> Unit,
+    onCancel: (Long) -> Unit,
+    onDelete: (Long) -> Unit,
+    onOpen: (DownloadItem) -> Unit,
+    onCopyLink: (DownloadItem) -> Unit,
+    onSelectDetails: (DownloadItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        if (showSearch) {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Search by filename or URL...") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
+
+        val clipUrl = state.clipboardUrl
+        if (!clipUrl.isNullOrBlank()) {
+            ClipboardBanner(
+                url = clipUrl,
+                onDownload = { onDownloadClipboard(clipUrl) },
+                onDismiss = onDismissClipboard
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DownloadFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = state.selectedFilter == filter,
+                    onClick = { onFilterChange(filter) },
+                    label = { Text(filter.label) }
+                )
+            }
+        }
+
+        if (state.downloads.isEmpty()) {
+            EmptyState(modifier = Modifier.fillMaxSize())
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(state.downloads, key = { it.id }) { item ->
+                    DownloadCard(
+                        item = item,
+                        onClick = { onSelectDetails(item) },
+                        onPause = { onPause(item.id) },
+                        onResume = { onResume(item.id) },
+                        onCancel = { onCancel(item.id) },
+                        onDelete = { onDelete(item.id) },
+                        onOpen = { onOpen(item) },
+                        onCopyLink = { onCopyLink(item) }
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -273,13 +462,13 @@ private fun EmptyState(modifier: Modifier = Modifier) {
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "No downloads yet",
+                text = "No downloads found",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Tap + to add a URL or share a link to Serenity",
+                text = "Tap + to add a URL or use the Browser tab",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -290,6 +479,7 @@ private fun EmptyState(modifier: Modifier = Modifier) {
 @Composable
 private fun DownloadCard(
     item: DownloadItem,
+    onClick: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -298,7 +488,9 @@ private fun DownloadCard(
     onCopyLink: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
@@ -317,7 +509,7 @@ private fun DownloadCard(
                     modifier = Modifier.weight(1f)
                 )
                 SuggestionChip(
-                    onClick = {},
+                    onClick = onClick,
                     label = { Text("${item.threadCount}x") }
                 )
             }
@@ -354,7 +546,7 @@ private fun DownloadCard(
                 }
                 DownloadStatus.PAUSED -> "$sizeText • Paused"
                 DownloadStatus.QUEUED -> "Queued..."
-                DownloadStatus.COMPLETED -> "${Formatters.formatBytes(item.totalBytes)} • Saved to Downloads/Serenity"
+                DownloadStatus.COMPLETED -> "${Formatters.formatBytes(item.totalBytes)} • Completed"
                 DownloadStatus.FAILED -> item.errorMessage ?: "Failed"
                 DownloadStatus.CANCELLED -> "Cancelled"
             }
@@ -423,14 +615,17 @@ private fun DownloadCard(
 
 @Composable
 private fun AddDownloadDialog(
-    initialUrl: String,
+    draft: PendingDownloadDraft,
     defaultThreads: Int,
     onDismiss: () -> Unit,
-    onConfirm: (url: String, fileName: String?, threads: Int) -> Unit
+    onConfirm: (url: String, fileName: String?, threads: Int, userAgent: String?, referer: String?) -> Unit
 ) {
-    var url by remember { mutableStateOf(initialUrl) }
-    var fileName by remember { mutableStateOf("") }
+    var url by remember(draft) { mutableStateOf(draft.url) }
+    var fileName by remember(draft) { mutableStateOf(draft.fileName) }
     var threads by remember { mutableFloatStateOf(defaultThreads.toFloat()) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var userAgent by remember(draft) { mutableStateOf(draft.userAgent) }
+    var referer by remember(draft) { mutableStateOf(draft.referer) }
 
     val isValidUrl = url.trim().startsWith("http://", ignoreCase = true) ||
         url.trim().startsWith("https://", ignoreCase = true)
@@ -439,7 +634,10 @@ private fun AddDownloadDialog(
         onDismissRequest = onDismiss,
         title = { Text("New Download") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
@@ -468,6 +666,42 @@ private fun AddDownloadDialog(
                         steps = 14
                     )
                 }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAdvanced = !showAdvanced },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Advanced headers",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                if (showAdvanced) {
+                    OutlinedTextField(
+                        value = userAgent,
+                        onValueChange = { userAgent = it },
+                        label = { Text("User-Agent (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = referer,
+                        onValueChange = { referer = it },
+                        label = { Text("Referer (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
@@ -477,7 +711,9 @@ private fun AddDownloadDialog(
                     onConfirm(
                         url.trim(),
                         fileName.trim().ifBlank { null },
-                        threads.roundToInt()
+                        threads.roundToInt(),
+                        userAgent.trim().ifBlank { null },
+                        referer.trim().ifBlank { null }
                     )
                 }
             ) {
@@ -492,74 +728,253 @@ private fun AddDownloadDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsBottomSheet(
-    settings: SerenitySettings,
-    onMaxConcurrentChange: (Int) -> Unit,
-    onWifiOnlyChange: (Boolean) -> Unit,
-    onDefaultThreadsChange: (Int) -> Unit,
-    onDismiss: () -> Unit
+private fun DownloadDetailsDialog(
+    item: DownloadItem,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onCopyLink: () -> Unit,
+    onRestart: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
+    val createdStr = remember(item.createdAt) {
+        DateFormat.getDateTimeInstance().format(Date(item.createdAt))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
             Text(
-                text = "Download Settings",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                text = item.fileName,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Wi-Fi only", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        text = "Only start queued downloads on unmetered Wi-Fi",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                DetailRow("Status", item.status.name)
+                DetailRow(
+                    "Size",
+                    if (item.totalBytes > 0L) {
+                        "${Formatters.formatBytes(item.downloadedBytes)} / ${Formatters.formatBytes(item.totalBytes)}"
+                    } else {
+                        Formatters.formatBytes(item.downloadedBytes)
+                    }
+                )
+                DetailRow("Threads", "${item.threadCount} (Range: ${if (item.supportsRange) "Yes" else "No"})")
+                DetailRow("Created", createdStr)
+                DetailRow("URL", item.url)
+                DetailRow("Saved Path", item.destinationPath)
+                if (!item.errorMessage.isNullOrBlank()) {
+                    DetailRow("Error", item.errorMessage)
+                }
+            }
+        },
+        confirmButton = {
+            if (item.status == DownloadStatus.COMPLETED) {
+                TextButton(onClick = onOpen) { Text("Open") }
+            } else {
+                TextButton(onClick = onRestart) { Text("Resume / Retry") }
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCopyLink) { Text("Copy URL") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Column {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsTabContent(
+    settings: SerenitySettings,
+    onWifiOnlyChange: (Boolean) -> Unit,
+    onMaxConcurrentChange: (Int) -> Unit,
+    onDefaultThreadsChange: (Int) -> Unit,
+    onSpeedLimitChange: (Int) -> Unit,
+    onMaxRetriesChange: (Int) -> Unit,
+    onClipboardDetectionChange: (Boolean) -> Unit,
+    onAutoExportChange: (Boolean) -> Unit,
+    onUserAgentPresetChange: (UserAgentPreset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val speedOptions = listOf(
+        0 to "Unlimited",
+        512 to "512 KB/s",
+        1024 to "1 MB/s",
+        2048 to "2 MB/s",
+        5120 to "5 MB/s",
+        10240 to "10 MB/s"
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = "Network & Queue",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        SettingSwitchRow(
+            title = "Wi-Fi only",
+            subtitle = "Only start queued downloads on unmetered Wi-Fi",
+            checked = settings.wifiOnly,
+            onCheckedChange = onWifiOnlyChange
+        )
+
+        Column {
+            Text(
+                text = "Max concurrent downloads: ${settings.maxConcurrentDownloads}",
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Slider(
+                value = settings.maxConcurrentDownloads.toFloat(),
+                onValueChange = { onMaxConcurrentChange(it.roundToInt()) },
+                valueRange = 1f..5f,
+                steps = 3
+            )
+        }
+
+        Column {
+            Text(
+                text = "Default threads per download: ${settings.defaultThreads}",
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Slider(
+                value = settings.defaultThreads.toFloat(),
+                onValueChange = { onDefaultThreadsChange(it.roundToInt()) },
+                valueRange = 1f..16f,
+                steps = 14
+            )
+        }
+
+        Column {
+            Text(
+                text = "Global speed limit",
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                speedOptions.forEach { (kbps, label) ->
+                    FilterChip(
+                        selected = settings.speedLimitKbps == kbps,
+                        onClick = { onSpeedLimitChange(kbps) },
+                        label = { Text(label) }
                     )
                 }
-                Switch(
-                    checked = settings.wifiOnly,
-                    onCheckedChange = onWifiOnlyChange
-                )
             }
+        }
 
-            Column {
-                Text(
-                    text = "Max concurrent downloads: ${settings.maxConcurrentDownloads}",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Slider(
-                    value = settings.maxConcurrentDownloads.toFloat(),
-                    onValueChange = { onMaxConcurrentChange(it.roundToInt()) },
-                    valueRange = 1f..5f,
-                    steps = 3
-                )
+        Column {
+            Text(
+                text = "Auto-retry failed chunks: ${settings.maxRetries}x",
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Slider(
+                value = settings.maxRetries.toFloat(),
+                onValueChange = { onMaxRetriesChange(it.roundToInt()) },
+                valueRange = 0f..5f,
+                steps = 4
+            )
+        }
+
+        HorizontalDivider()
+
+        Text(
+            text = "Behavior & Browser",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        SettingSwitchRow(
+            title = "Clipboard URL detection",
+            subtitle = "Show a quick Download banner when copying links",
+            checked = settings.clipboardDetection,
+            onCheckedChange = onClipboardDetectionChange
+        )
+
+        SettingSwitchRow(
+            title = "Export to Downloads/Serenity",
+            subtitle = "Save completed files to the public Downloads folder",
+            checked = settings.autoExportToDownloads,
+            onCheckedChange = onAutoExportChange
+        )
+
+        Column {
+            Text(
+                text = "Default User-Agent",
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                UserAgentPreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = settings.userAgentPreset == preset,
+                        onClick = { onUserAgentPresetChange(preset) },
+                        label = { Text(preset.label) }
+                    )
+                }
             }
-
-            Column {
-                Text(
-                    text = "Default threads per download: ${settings.defaultThreads}",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Slider(
-                    value = settings.defaultThreads.toFloat(),
-                    onValueChange = { onDefaultThreadsChange(it.roundToInt()) },
-                    valueRange = 1f..16f,
-                    steps = 14
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
         }
     }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("Download URL", text))
+    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
 }

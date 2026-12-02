@@ -36,7 +36,7 @@ class DownloadCoordinator(
         .build()
 
     private val probe = HttpMetadataProbe(okHttpClient)
-    private val downloader = MultiThreadDownloader(context, okHttpClient, dao, probe)
+    private val downloader = MultiThreadDownloader(context, okHttpClient, dao, probe, preferences)
 
     private data class ActiveTask(
         val job: Job,
@@ -48,13 +48,22 @@ class DownloadCoordinator(
 
     val downloads: Flow<List<DownloadItem>> = dao.observeAllDownloads()
 
-    suspend fun enqueue(url: String, customFileName: String?, threadCount: Int): Long {
+    suspend fun enqueue(
+        url: String,
+        customFileName: String?,
+        threadCount: Int,
+        userAgent: String? = null,
+        referer: String? = null
+    ): Long {
         val trimmedUrl = url.trim()
+        val effectiveUa = userAgent?.takeIf { it.isNotBlank() }
+            ?: preferences.settings.value.userAgentPreset.value
         val resolvedName = if (!customFileName.isNullOrBlank()) {
             customFileName.trim()
         } else {
-            runCatching { probe.probe(trimmedUrl).suggestedFileName }
-                .getOrElse { "download_${System.currentTimeMillis()}" }
+            runCatching {
+                probe.probe(trimmedUrl, effectiveUa, referer).suggestedFileName
+            }.getOrElse { "download_${System.currentTimeMillis()}" }
         }
 
         val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
@@ -67,6 +76,8 @@ class DownloadCoordinator(
             fileName = destinationFile.name,
             destinationPath = destinationFile.absolutePath,
             threadCount = threadCount.coerceIn(1, 16),
+            userAgent = effectiveUa,
+            referer = referer?.takeIf { it.isNotBlank() },
             status = DownloadStatus.QUEUED
         )
 
@@ -174,6 +185,30 @@ class DownloadCoordinator(
             }
             dao.deleteDownload(downloadId)
             scheduleNextQueued()
+        }
+    }
+
+    fun pauseAll() {
+        activeTasks.values.forEach { it.pauseSignal.set(true) }
+        scope.launch {
+            dao.getDownloadsByStatus(DownloadStatus.QUEUED).forEach { item ->
+                dao.updateDownload(item.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L))
+            }
+        }
+    }
+
+    fun resumeAll() {
+        scope.launch {
+            dao.getDownloadsByStatus(DownloadStatus.PAUSED).forEach { item ->
+                dao.updateDownload(item.copy(status = DownloadStatus.QUEUED, errorMessage = null))
+            }
+            scheduleNextQueued()
+        }
+    }
+
+    fun clearCompleted() {
+        scope.launch {
+            dao.deleteDownloadsByStatus(DownloadStatus.COMPLETED)
         }
     }
 
