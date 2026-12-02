@@ -1,0 +1,251 @@
+package com.serenity.downloader.engine
+
+import com.serenity.downloader.data.DownloadChunk
+import com.serenity.downloader.data.DownloadDao
+import com.serenity.downloader.data.DownloadItem
+import com.serenity.downloader.data.DownloadStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+class MultiThreadDownloader(
+    private val client: OkHttpClient,
+    private val dao: DownloadDao,
+    private val probe: HttpMetadataProbe
+) {
+    companion object {
+        private const val BUFFER_SIZE = 16 * 1024
+        private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
+    }
+
+    suspend fun execute(
+        item: DownloadItem,
+        pauseSignal: AtomicBoolean,
+        cancelSignal: AtomicBoolean
+    ) = withContext(Dispatchers.IO) {
+        var currentItem = item
+        try {
+            // Probe remote metadata if we don't have totalBytes yet
+            if (currentItem.totalBytes <= 0L) {
+                val metadata = probe.probe(currentItem.url)
+                currentItem = currentItem.copy(
+                    totalBytes = metadata.contentLength,
+                    supportsRange = metadata.supportsRange,
+                    status = DownloadStatus.DOWNLOADING,
+                    errorMessage = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.updateDownload(currentItem)
+            } else {
+                currentItem = currentItem.copy(
+                    status = DownloadStatus.DOWNLOADING,
+                    errorMessage = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.updateDownload(currentItem)
+            }
+
+            val outputFile = File(currentItem.destinationPath)
+            outputFile.parentFile?.mkdirs()
+
+            if (currentItem.totalBytes > 0L) {
+                RandomAccessFile(outputFile, "rw").use { raf ->
+                    if (raf.length() != currentItem.totalBytes) {
+                        raf.setLength(currentItem.totalBytes)
+                    }
+                }
+            }
+
+            var chunks = dao.getChunksForDownload(currentItem.id)
+            if (chunks.isEmpty()) {
+                chunks = ChunkPlanner.planChunks(
+                    downloadId = currentItem.id,
+                    totalBytes = currentItem.totalBytes,
+                    requestedThreads = currentItem.threadCount,
+                    supportsRange = currentItem.supportsRange
+                )
+                dao.insertChunks(chunks)
+            }
+
+            val alreadyDownloaded = chunks.sumOf { chunk ->
+                (chunk.currentByte - chunk.startByte).coerceAtLeast(0L)
+            }
+            val totalDownloaded = AtomicLong(alreadyDownloaded)
+            val chunkPositions = chunks.associate { it.chunkIndex to AtomicLong(it.currentByte) }
+
+            coroutineScope {
+                val reporterJob = launch {
+                    var lastBytes = totalDownloaded.get()
+                    var lastTime = System.currentTimeMillis()
+                    while (isActive && !pauseSignal.get() && !cancelSignal.get()) {
+                        delay(PROGRESS_UPDATE_INTERVAL_MS)
+                        val now = System.currentTimeMillis()
+                        val elapsedMs = (now - lastTime).coerceAtLeast(1L)
+                        val currentBytes = totalDownloaded.get()
+                        val speed = ((currentBytes - lastBytes) * 1000L) / elapsedMs
+
+                        chunkPositions.forEach { (idx, pos) ->
+                            dao.updateChunkProgress(currentItem.id, idx, pos.get())
+                        }
+                        dao.updateDownload(
+                            currentItem.copy(
+                                downloadedBytes = currentBytes,
+                                speedBytesPerSec = speed.coerceAtLeast(0L),
+                                status = DownloadStatus.DOWNLOADING,
+                                updatedAt = now
+                            )
+                        )
+                        lastBytes = currentBytes
+                        lastTime = now
+                    }
+                }
+
+                try {
+                    val activeChunks = chunks.filterNot { it.isCompleted }
+                    activeChunks.map { chunk ->
+                        async(Dispatchers.IO) {
+                            downloadChunk(
+                                url = currentItem.url,
+                                outputFile = outputFile,
+                                chunk = chunk,
+                                supportsRange = currentItem.supportsRange && currentItem.totalBytes > 0L,
+                                chunkPos = chunkPositions.getValue(chunk.chunkIndex),
+                                totalDownloaded = totalDownloaded,
+                                pauseSignal = pauseSignal,
+                                cancelSignal = cancelSignal
+                            )
+                        }
+                    }.awaitAll()
+                } finally {
+                    reporterJob.cancel()
+                }
+            }
+
+            // Persist final chunk positions
+            chunkPositions.forEach { (idx, pos) ->
+                dao.updateChunkProgress(currentItem.id, idx, pos.get())
+            }
+
+            val finalBytes = totalDownloaded.get()
+            when {
+                cancelSignal.get() -> {
+                    outputFile.delete()
+                    dao.deleteChunksForDownload(currentItem.id)
+                    dao.updateDownload(
+                        currentItem.copy(
+                            downloadedBytes = 0L,
+                            speedBytesPerSec = 0L,
+                            status = DownloadStatus.CANCELLED,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+                pauseSignal.get() -> {
+                    dao.updateDownload(
+                        currentItem.copy(
+                            downloadedBytes = finalBytes,
+                            speedBytesPerSec = 0L,
+                            status = DownloadStatus.PAUSED,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+                else -> {
+                    dao.updateDownload(
+                        currentItem.copy(
+                            totalBytes = if (currentItem.totalBytes > 0L) currentItem.totalBytes else finalBytes,
+                            downloadedBytes = finalBytes,
+                            speedBytesPerSec = 0L,
+                            status = DownloadStatus.COMPLETED,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        } catch (ce: CancellationException) {
+            if (cancelSignal.get()) {
+                File(currentItem.destinationPath).delete()
+                dao.deleteChunksForDownload(currentItem.id)
+                dao.updateDownload(
+                    currentItem.copy(
+                        downloadedBytes = 0L,
+                        speedBytesPerSec = 0L,
+                        status = DownloadStatus.CANCELLED,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            } else if (pauseSignal.get()) {
+                dao.updateDownload(
+                    currentItem.copy(
+                        speedBytesPerSec = 0L,
+                        status = DownloadStatus.PAUSED,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            throw ce
+        } catch (e: Exception) {
+            dao.updateDownload(
+                currentItem.copy(
+                    speedBytesPerSec = 0L,
+                    status = DownloadStatus.FAILED,
+                    errorMessage = e.localizedMessage ?: "Download failed",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    private fun downloadChunk(
+        url: String,
+        outputFile: File,
+        chunk: DownloadChunk,
+        supportsRange: Boolean,
+        chunkPos: AtomicLong,
+        totalDownloaded: AtomicLong,
+        pauseSignal: AtomicBoolean,
+        cancelSignal: AtomicBoolean
+    ) {
+        val startFrom = chunkPos.get()
+        if (chunk.endByte >= 0 && startFrom > chunk.endByte) return
+
+        val requestBuilder = Request.Builder().url(url)
+        if (supportsRange && chunk.endByte >= 0) {
+            requestBuilder.addHeader("Range", "bytes=$startFrom-${chunk.endByte}")
+        }
+
+        client.newCall(requestBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful && response.code != 206) {
+                throw IOException("HTTP ${response.code}: ${response.message}")
+            }
+            val body = response.body ?: throw IOException("Empty response body")
+            val buffer = ByteArray(BUFFER_SIZE)
+
+            RandomAccessFile(outputFile, "rw").use { raf ->
+                raf.seek(if (supportsRange) startFrom else 0L)
+                body.byteStream().use { input ->
+                    while (!pauseSignal.get() && !cancelSignal.get()) {
+                        val bytesRead = input.read(buffer)
+                        if (bytesRead == -1) break
+                        raf.write(buffer, 0, bytesRead)
+                        chunkPos.addAndGet(bytesRead.toLong())
+                        totalDownloaded.addAndGet(bytesRead.toLong())
+                    }
+                }
+            }
+        }
+    }
+}
