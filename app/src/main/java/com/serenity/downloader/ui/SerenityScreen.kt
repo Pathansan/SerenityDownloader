@@ -94,6 +94,7 @@ import com.serenity.downloader.engine.RemoteFileMetadata
 import com.serenity.downloader.util.ChecksumAlgorithm
 import com.serenity.downloader.util.ChecksumHelper
 import com.serenity.downloader.util.DownloadFileHelper
+import com.serenity.downloader.util.FileCategory
 import com.serenity.downloader.util.Formatters
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -115,6 +116,7 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
     var currentTab by remember { mutableStateOf(SerenityTab.DOWNLOADS) }
     var showSearch by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
+    var showBatchDialog by remember { mutableStateOf(false) }
     var selectedDetailsItem by remember { mutableStateOf<DownloadItem?>(null) }
 
     Scaffold(
@@ -158,6 +160,13 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
                                 expanded = showOverflow,
                                 onDismissRequest = { showOverflow = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Batch import URLs") },
+                                    onClick = {
+                                        showOverflow = false
+                                        showBatchDialog = true
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Pause all") },
                                     onClick = {
@@ -234,6 +243,7 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
                     showSearch = showSearch,
                     onSearchChange = viewModel::setSearchQuery,
                     onFilterChange = viewModel::setFilter,
+                    onCategoryChange = viewModel::setCategory,
                     onDownloadClipboard = { url ->
                         viewModel.openDraft(PendingDownloadDraft(url = url))
                         viewModel.setClipboardUrl(null)
@@ -287,10 +297,24 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
                     onAutoExportChange = viewModel::updateAutoExport,
                     onUserAgentPresetChange = viewModel::updateUserAgentPreset,
                     onDefaultSaveFolderChange = viewModel::updateDefaultSaveFolder,
+                    onDynamicColorsChange = viewModel::updateDynamicColors,
+                    onCategorizeSubfoldersChange = viewModel::updateCategorizeSubfolders,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
         }
+    }
+
+    if (showBatchDialog) {
+        BatchImportDialog(
+            defaultThreads = state.settings.defaultThreads,
+            onDismiss = { showBatchDialog = false },
+            onConfirm = { urls, threads ->
+                viewModel.addBatchDownloads(urls, threads)
+                showBatchDialog = false
+                currentTab = SerenityTab.DOWNLOADS
+            }
+        )
     }
 
     state.pendingDraft?.let { draft ->
@@ -346,6 +370,7 @@ private fun DownloadsTabContent(
     showSearch: Boolean,
     onSearchChange: (String) -> Unit,
     onFilterChange: (DownloadFilter) -> Unit,
+    onCategoryChange: (FileCategory) -> Unit,
     onDownloadClipboard: (String) -> Unit,
     onDismissClipboard: () -> Unit,
     onPause: (Long) -> Unit,
@@ -383,7 +408,7 @@ private fun DownloadsTabContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DownloadFilter.entries.forEach { filter ->
@@ -391,6 +416,22 @@ private fun DownloadsTabContent(
                     selected = state.selectedFilter == filter,
                     onClick = { onFilterChange(filter) },
                     label = { Text(filter.label) }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FileCategory.entries.forEach { category ->
+                FilterChip(
+                    selected = state.selectedCategory == category,
+                    onClick = { onCategoryChange(category) },
+                    label = { Text(category.label) }
                 )
             }
         }
@@ -1097,6 +1138,8 @@ private fun SettingsTabContent(
     onAutoExportChange: (Boolean) -> Unit,
     onUserAgentPresetChange: (UserAgentPreset) -> Unit,
     onDefaultSaveFolderChange: (uri: String?, label: String?) -> Unit,
+    onDynamicColorsChange: (Boolean) -> Unit,
+    onCategorizeSubfoldersChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1224,6 +1267,20 @@ private fun SettingsTabContent(
             onCheckedChange = onAutoExportChange
         )
 
+        SettingSwitchRow(
+            title = "Categorize into subfolders",
+            subtitle = "Group saved files into Videos, Music, Documents, APKs, Archives",
+            checked = settings.categorizeSubfolders,
+            onCheckedChange = onCategorizeSubfoldersChange
+        )
+
+        SettingSwitchRow(
+            title = "Dynamic Material You colors",
+            subtitle = "Adapt app theme to your device wallpaper (Android 12+)",
+            checked = settings.dynamicColors,
+            onCheckedChange = onDynamicColorsChange
+        )
+
         Surface(
             shape = MaterialTheme.shapes.small,
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1301,6 +1358,71 @@ private fun SettingSwitchRow(
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+@Composable
+private fun BatchImportDialog(
+    defaultThreads: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (urls: List<String>, threads: Int) -> Unit
+) {
+    var rawText by remember { mutableStateOf("") }
+    var threads by remember { mutableFloatStateOf(defaultThreads.toFloat()) }
+
+    val parsedUrls = remember(rawText) {
+        rawText.lines()
+            .map { it.trim() }
+            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .distinct()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Batch Import URLs") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = rawText,
+                    onValueChange = { rawText = it },
+                    label = { Text("Paste URLs (one per line)") },
+                    placeholder = { Text("https://example.com/file1.zip\nhttps://example.com/file2.zip") },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "${parsedUrls.size} valid URL(s) detected",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Column {
+                    Text(
+                        text = "Threads per download: ${threads.roundToInt()}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Slider(
+                        value = threads,
+                        onValueChange = { threads = it },
+                        valueRange = 1f..16f,
+                        steps = 14
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = parsedUrls.isNotEmpty(),
+                onClick = { onConfirm(parsedUrls, threads.roundToInt()) }
+            ) {
+                Text("Queue (${parsedUrls.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 private fun copyToClipboard(context: Context, text: String) {

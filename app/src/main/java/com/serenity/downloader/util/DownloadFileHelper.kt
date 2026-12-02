@@ -23,7 +23,8 @@ object DownloadFileHelper {
         context: Context,
         sourcePath: String,
         fileName: String,
-        targetFolderUri: String?
+        targetFolderUri: String?,
+        categorizeSubfolders: Boolean = true
     ): String? {
         val sourceFile = File(sourcePath)
         if (!sourceFile.exists()) return null
@@ -41,12 +42,19 @@ object DownloadFileHelper {
             if (savedSafUri != null) return savedSafUri
         }
 
+        val subFolder = if (categorizeSubfolders) {
+            val category = FileCategory.fromFileName(fileName)
+            "Serenity/${category.label}"
+        } else {
+            "Serenity"
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Serenity")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null

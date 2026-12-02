@@ -10,6 +10,7 @@ import com.serenity.downloader.data.SerenitySettings
 import com.serenity.downloader.data.UserAgentPreset
 import com.serenity.downloader.engine.DownloadCoordinator
 import com.serenity.downloader.engine.RemoteFileMetadata
+import com.serenity.downloader.util.FileCategory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +40,7 @@ data class SerenityUiState(
     val activeCount: Int = 0,
     val completedBytesTotal: Long = 0L,
     val selectedFilter: DownloadFilter = DownloadFilter.ALL,
+    val selectedCategory: FileCategory = FileCategory.ALL,
     val searchQuery: String = "",
     val pendingDraft: PendingDownloadDraft? = null,
     val clipboardUrl: String? = null,
@@ -51,6 +53,7 @@ class SerenityViewModel(
 ) : ViewModel() {
 
     private val selectedFilter = MutableStateFlow(DownloadFilter.ALL)
+    private val selectedCategory = MutableStateFlow(FileCategory.ALL)
     private val searchQuery = MutableStateFlow("")
     private val pendingDraft = MutableStateFlow<PendingDownloadDraft?>(null)
     private val clipboardUrl = MutableStateFlow<String?>(null)
@@ -58,6 +61,7 @@ class SerenityViewModel(
     val uiState: StateFlow<SerenityUiState> = combine(
         coordinator.downloads,
         selectedFilter,
+        selectedCategory,
         searchQuery,
         pendingDraft,
         clipboardUrl,
@@ -66,10 +70,11 @@ class SerenityViewModel(
         @Suppress("UNCHECKED_CAST")
         val items = values[0] as List<DownloadItem>
         val filter = values[1] as DownloadFilter
-        val query = values[2] as String
-        val draft = values[3] as PendingDownloadDraft?
-        val clipUrl = values[4] as String?
-        val settings = values[5] as SerenitySettings
+        val category = values[2] as FileCategory
+        val query = values[3] as String
+        val draft = values[4] as PendingDownloadDraft?
+        val clipUrl = values[5] as String?
+        val settings = values[6] as SerenitySettings
 
         val byFilter = when (filter) {
             DownloadFilter.ALL -> items
@@ -83,11 +88,17 @@ class SerenityViewModel(
             }
         }
 
-        val trimmedQuery = query.trim()
-        val filtered = if (trimmedQuery.isEmpty()) {
+        val byCategory = if (category == FileCategory.ALL) {
             byFilter
         } else {
-            byFilter.filter {
+            byFilter.filter { FileCategory.fromFileName(it.fileName) == category }
+        }
+
+        val trimmedQuery = query.trim()
+        val filtered = if (trimmedQuery.isEmpty()) {
+            byCategory
+        } else {
+            byCategory.filter {
                 it.fileName.contains(trimmedQuery, ignoreCase = true) ||
                     it.url.contains(trimmedQuery, ignoreCase = true)
             }
@@ -107,6 +118,7 @@ class SerenityViewModel(
             activeCount = activeCount,
             completedBytesTotal = completedBytes,
             selectedFilter = filter,
+            selectedCategory = category,
             searchQuery = query,
             pendingDraft = draft,
             clipboardUrl = if (settings.clipboardDetection) clipUrl else null,
@@ -120,6 +132,10 @@ class SerenityViewModel(
 
     fun setFilter(filter: DownloadFilter) {
         selectedFilter.value = filter
+    }
+
+    fun setCategory(category: FileCategory) {
+        selectedCategory.value = category
     }
 
     fun setSearchQuery(query: String) {
@@ -155,6 +171,20 @@ class SerenityViewModel(
     fun updateAutoExport(enabled: Boolean) = preferences.setAutoExportToDownloads(enabled)
     fun updateUserAgentPreset(preset: UserAgentPreset) = preferences.setUserAgentPreset(preset)
     fun updateDefaultSaveFolder(uri: String?, label: String?) = preferences.setDefaultSaveFolder(uri, label)
+    fun updateDynamicColors(enabled: Boolean) = preferences.setDynamicColors(enabled)
+    fun updateCategorizeSubfolders(enabled: Boolean) = preferences.setCategorizeSubfolders(enabled)
+
+    fun addBatchDownloads(urls: List<String>, threads: Int) {
+        viewModelScope.launch {
+            urls.forEach { url ->
+                coordinator.enqueue(
+                    url = url,
+                    customFileName = null,
+                    threadCount = threads
+                )
+            }
+        }
+    }
 
     suspend fun probeUrl(
         url: String,

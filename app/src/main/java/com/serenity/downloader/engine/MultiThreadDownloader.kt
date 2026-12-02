@@ -184,7 +184,8 @@ class MultiThreadDownloader(
                             context = context,
                             sourcePath = currentItem.destinationPath,
                             fileName = currentItem.fileName,
-                            targetFolderUri = targetFolderUri
+                            targetFolderUri = targetFolderUri,
+                            categorizeSubfolders = settings.categorizeSubfolders
                         )
                     } else {
                         null

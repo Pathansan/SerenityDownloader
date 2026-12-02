@@ -27,7 +27,9 @@ data class SerenitySettings(
     val autoExportToDownloads: Boolean = true,
     val userAgentPreset: UserAgentPreset = UserAgentPreset.ANDROID_CHROME,
     val defaultSaveFolderUri: String? = null,
-    val defaultSaveFolderLabel: String? = null
+    val defaultSaveFolderLabel: String? = null,
+    val dynamicColors: Boolean = true,
+    val categorizeSubfolders: Boolean = true
 )
 
 class SerenityPreferences(context: Context) {
@@ -51,7 +53,9 @@ class SerenityPreferences(context: Context) {
             autoExportToDownloads = prefs.getBoolean(KEY_AUTO_EXPORT, true),
             userAgentPreset = uaPreset,
             defaultSaveFolderUri = prefs.getString(KEY_SAVE_FOLDER_URI, null),
-            defaultSaveFolderLabel = prefs.getString(KEY_SAVE_FOLDER_LABEL, null)
+            defaultSaveFolderLabel = prefs.getString(KEY_SAVE_FOLDER_LABEL, null),
+            dynamicColors = prefs.getBoolean(KEY_DYNAMIC_COLORS, true),
+            categorizeSubfolders = prefs.getBoolean(KEY_CATEGORIZE_SUBFOLDERS, true)
         )
     }
 
@@ -110,6 +114,16 @@ class SerenityPreferences(context: Context) {
         )
     }
 
+    fun setDynamicColors(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLORS, enabled).apply()
+        _settings.value = _settings.value.copy(dynamicColors = enabled)
+    }
+
+    fun setCategorizeSubfolders(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CATEGORIZE_SUBFOLDERS, enabled).apply()
+        _settings.value = _settings.value.copy(categorizeSubfolders = enabled)
+    }
+
     private companion object {
         const val KEY_MAX_CONCURRENT = "max_concurrent_downloads"
         const val KEY_WIFI_ONLY = "wifi_only"
@@ -121,5 +135,7 @@ class SerenityPreferences(context: Context) {
         const val KEY_UA_PRESET = "user_agent_preset"
         const val KEY_SAVE_FOLDER_URI = "save_folder_uri"
         const val KEY_SAVE_FOLDER_LABEL = "save_folder_label"
+        const val KEY_DYNAMIC_COLORS = "dynamic_colors"
+        const val KEY_CATEGORIZE_SUBFOLDERS = "categorize_subfolders"
     }
 }
