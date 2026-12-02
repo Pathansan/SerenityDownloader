@@ -9,6 +9,7 @@ import com.serenity.downloader.data.SerenityPreferences
 import com.serenity.downloader.data.SerenitySettings
 import com.serenity.downloader.data.UserAgentPreset
 import com.serenity.downloader.engine.DownloadCoordinator
+import com.serenity.downloader.engine.RemoteFileMetadata
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,7 @@ data class PendingDownloadDraft(
 
 data class SerenityUiState(
     val downloads: List<DownloadItem> = emptyList(),
+    val allDownloads: List<DownloadItem> = emptyList(),
     val totalCount: Int = 0,
     val activeCount: Int = 0,
     val completedBytesTotal: Long = 0L,
@@ -100,6 +102,7 @@ class SerenityViewModel(
 
         SerenityUiState(
             downloads = filtered,
+            allDownloads = items,
             totalCount = items.size,
             activeCount = activeCount,
             completedBytesTotal = completedBytes,
@@ -153,6 +156,12 @@ class SerenityViewModel(
     fun updateUserAgentPreset(preset: UserAgentPreset) = preferences.setUserAgentPreset(preset)
     fun updateDefaultSaveFolder(uri: String?, label: String?) = preferences.setDefaultSaveFolder(uri, label)
 
+    suspend fun probeUrl(
+        url: String,
+        userAgent: String? = null,
+        referer: String? = null
+    ): Result<RemoteFileMetadata> = coordinator.probeUrl(url, userAgent, referer)
+
     fun addDownload(
         url: String,
         fileName: String?,
@@ -160,7 +169,8 @@ class SerenityViewModel(
         userAgent: String? = null,
         referer: String? = null,
         targetFolderUri: String? = null,
-        targetFolderLabel: String? = null
+        targetFolderLabel: String? = null,
+        scheduledAt: Long? = null
     ) {
         viewModelScope.launch {
             coordinator.enqueue(
@@ -170,7 +180,8 @@ class SerenityViewModel(
                 userAgent = userAgent,
                 referer = referer,
                 targetFolderUri = targetFolderUri,
-                targetFolderLabel = targetFolderLabel
+                targetFolderLabel = targetFolderLabel,
+                scheduledAt = scheduledAt
             )
         }
     }

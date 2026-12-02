@@ -75,8 +75,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,8 +90,12 @@ import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
 import com.serenity.downloader.data.SerenitySettings
 import com.serenity.downloader.data.UserAgentPreset
+import com.serenity.downloader.engine.RemoteFileMetadata
+import com.serenity.downloader.util.ChecksumAlgorithm
+import com.serenity.downloader.util.ChecksumHelper
 import com.serenity.downloader.util.DownloadFileHelper
 import com.serenity.downloader.util.Formatters
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
@@ -290,12 +296,23 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
     state.pendingDraft?.let { draft ->
         AddDownloadDialog(
             draft = draft,
+            existingDownloads = state.allDownloads,
             defaultThreads = state.settings.defaultThreads,
             defaultFolderUri = state.settings.defaultSaveFolderUri,
             defaultFolderLabel = state.settings.defaultSaveFolderLabel,
+            onProbeUrl = { url, ua, ref -> viewModel.probeUrl(url, ua, ref) },
             onDismiss = viewModel::clearDraft,
-            onConfirm = { url, fileName, threads, ua, referer, folderUri, folderLabel ->
-                viewModel.addDownload(url, fileName, threads, ua, referer, folderUri, folderLabel)
+            onConfirm = { url, fileName, threads, ua, referer, folderUri, folderLabel, scheduledAt ->
+                viewModel.addDownload(
+                    url = url,
+                    fileName = fileName,
+                    threads = threads,
+                    userAgent = ua,
+                    referer = referer,
+                    targetFolderUri = folderUri,
+                    targetFolderLabel = folderLabel,
+                    scheduledAt = scheduledAt
+                )
                 viewModel.clearDraft()
                 currentTab = SerenityTab.DOWNLOADS
             }
@@ -553,7 +570,15 @@ private fun DownloadCard(
                     "$sizeText • ${Formatters.formatSpeed(item.speedBytesPerSec)} • ETA $eta"
                 }
                 DownloadStatus.PAUSED -> "$sizeText • Paused"
-                DownloadStatus.QUEUED -> "Queued..."
+                DownloadStatus.QUEUED -> {
+                    val scheduled = item.scheduledAt
+                    if (scheduled != null && scheduled > System.currentTimeMillis()) {
+                        val timeStr = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(scheduled))
+                        "Scheduled for $timeStr"
+                    } else {
+                        "Queued..."
+                    }
+                }
                 DownloadStatus.COMPLETED -> "${Formatters.formatBytes(item.totalBytes)} • Completed"
                 DownloadStatus.FAILED -> item.errorMessage ?: "Failed"
                 DownloadStatus.CANCELLED -> "Cancelled"
@@ -621,12 +646,15 @@ private fun DownloadCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddDownloadDialog(
     draft: PendingDownloadDraft,
+    existingDownloads: List<DownloadItem>,
     defaultThreads: Int,
     defaultFolderUri: String?,
     defaultFolderLabel: String?,
+    onProbeUrl: suspend (url: String, userAgent: String?, referer: String?) -> Result<RemoteFileMetadata>,
     onDismiss: () -> Unit,
     onConfirm: (
         url: String,
@@ -635,10 +663,12 @@ private fun AddDownloadDialog(
         userAgent: String?,
         referer: String?,
         targetFolderUri: String?,
-        targetFolderLabel: String?
+        targetFolderLabel: String?,
+        scheduledAt: Long?
     ) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var url by remember(draft) { mutableStateOf(draft.url) }
     var fileName by remember(draft) { mutableStateOf(draft.fileName) }
     var threads by remember { mutableFloatStateOf(defaultThreads.toFloat()) }
@@ -647,6 +677,19 @@ private fun AddDownloadDialog(
     var referer by remember(draft) { mutableStateOf(draft.referer) }
     var chosenFolderUri by remember { mutableStateOf(defaultFolderUri) }
     var chosenFolderLabel by remember { mutableStateOf(defaultFolderLabel) }
+
+    var isProbing by remember { mutableStateOf(false) }
+    var probedInfo by remember { mutableStateOf<RemoteFileMetadata?>(null) }
+    var probeError by remember { mutableStateOf<String?>(null) }
+
+    val scheduleOptions = listOf(
+        0 to "Now",
+        15 to "+15m",
+        60 to "+1h",
+        180 to "+3h",
+        360 to "+6h"
+    )
+    var scheduleMinutes by remember { mutableIntStateOf(0) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -663,8 +706,14 @@ private fun AddDownloadDialog(
         }
     }
 
-    val isValidUrl = url.trim().startsWith("http://", ignoreCase = true) ||
-        url.trim().startsWith("https://", ignoreCase = true)
+    val trimmedUrl = url.trim()
+    val isValidUrl = trimmedUrl.startsWith("http://", ignoreCase = true) ||
+        trimmedUrl.startsWith("https://", ignoreCase = true)
+
+    val duplicateMatch = remember(trimmedUrl, existingDownloads) {
+        if (trimmedUrl.isBlank()) null
+        else existingDownloads.firstOrNull { it.url.equals(trimmedUrl, ignoreCase = true) }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -676,12 +725,79 @@ private fun AddDownloadDialog(
             ) {
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = {
+                        url = it
+                        probedInfo = null
+                        probeError = null
+                    },
                     label = { Text("Download URL") },
                     placeholder = { Text("https://example.com/file.zip") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (duplicateMatch != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Duplicate URL: \"${duplicateMatch.fileName}\" (${duplicateMatch.status.name.lowercase()})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        enabled = isValidUrl && !isProbing,
+                        onClick = {
+                            isProbing = true
+                            probeError = null
+                            scope.launch {
+                                val res = onProbeUrl(
+                                    trimmedUrl,
+                                    userAgent.trim().ifBlank { null },
+                                    referer.trim().ifBlank { null }
+                                )
+                                isProbing = false
+                                res.onSuccess { meta ->
+                                    probedInfo = meta
+                                    if (fileName.isBlank()) {
+                                        fileName = meta.suggestedFileName
+                                    }
+                                }.onFailure { err ->
+                                    probeError = err.localizedMessage ?: "Probe failed"
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isProbing) "Checking..." else "Check file info")
+                    }
+                    probedInfo?.let { meta ->
+                        Text(
+                            text = "${Formatters.formatBytes(meta.contentLength)} • ${if (meta.supportsRange) "Resumable" else "Single-stream"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (probeError != null) {
+                    Text(
+                        text = probeError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
                 OutlinedTextField(
                     value = fileName,
                     onValueChange = { fileName = it },
@@ -721,6 +837,26 @@ private fun AddDownloadDialog(
                             contentDescription = "Choose folder",
                             tint = MaterialTheme.colorScheme.primary
                         )
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = "Schedule start",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        scheduleOptions.forEach { (mins, label) ->
+                            FilterChip(
+                                selected = scheduleMinutes == mins,
+                                onClick = { scheduleMinutes = mins },
+                                label = { Text(label) }
+                            )
+                        }
                     }
                 }
 
@@ -778,18 +914,24 @@ private fun AddDownloadDialog(
             TextButton(
                 enabled = isValidUrl,
                 onClick = {
+                    val scheduledAt = if (scheduleMinutes > 0) {
+                        System.currentTimeMillis() + scheduleMinutes * 60_000L
+                    } else {
+                        null
+                    }
                     onConfirm(
-                        url.trim(),
+                        trimmedUrl,
                         fileName.trim().ifBlank { null },
                         threads.roundToInt(),
                         userAgent.trim().ifBlank { null },
                         referer.trim().ifBlank { null },
                         chosenFolderUri,
-                        chosenFolderLabel
+                        chosenFolderLabel,
+                        scheduledAt
                     )
                 }
             ) {
-                Text("Download")
+                Text(if (scheduleMinutes > 0) "Schedule" else "Download")
             }
         },
         dismissButton = {
@@ -800,6 +942,7 @@ private fun AddDownloadDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadDetailsDialog(
     item: DownloadItem,
@@ -808,9 +951,17 @@ private fun DownloadDetailsDialog(
     onCopyLink: () -> Unit,
     onRestart: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val createdStr = remember(item.createdAt) {
         DateFormat.getDateTimeInstance().format(Date(item.createdAt))
     }
+
+    var selectedAlgo by remember { mutableStateOf(ChecksumAlgorithm.SHA256) }
+    var expectedHash by remember { mutableStateOf("") }
+    var computedHash by remember { mutableStateOf<String?>(null) }
+    var isHashing by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -841,6 +992,63 @@ private fun DownloadDetailsDialog(
                 DetailRow("Saved Path", item.destinationPath)
                 if (!item.errorMessage.isNullOrBlank()) {
                     DetailRow("Error", item.errorMessage)
+                }
+
+                if (item.status == DownloadStatus.COMPLETED) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        text = "Verify Checksum",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChecksumAlgorithm.entries.forEach { algo ->
+                            FilterChip(
+                                selected = selectedAlgo == algo,
+                                onClick = {
+                                    selectedAlgo = algo
+                                    computedHash = null
+                                },
+                                label = { Text(algo.label) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = expectedHash,
+                        onValueChange = { expectedHash = it },
+                        label = { Text("Expected ${selectedAlgo.label} (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        enabled = !isHashing,
+                        onClick = {
+                            isHashing = true
+                            scope.launch {
+                                computedHash = ChecksumHelper.computeHash(context, item, selectedAlgo)
+                                isHashing = false
+                            }
+                        }
+                    ) {
+                        Text(if (isHashing) "Computing..." else "Compute & Verify")
+                    }
+                    computedHash?.let { actual ->
+                        val expectedClean = expectedHash.trim()
+                        val matchStatus = when {
+                            expectedClean.isEmpty() -> "Computed (${selectedAlgo.label}):"
+                            actual.equals(expectedClean, ignoreCase = true) -> "Checksum MATCHED"
+                            else -> "Checksum MISMATCH"
+                        }
+                        Text(
+                            text = "$matchStatus\n$actual",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (expectedClean.isNotEmpty() && !actual.equals(expectedClean, ignoreCase = true)) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
+                    }
                 }
             }
         },

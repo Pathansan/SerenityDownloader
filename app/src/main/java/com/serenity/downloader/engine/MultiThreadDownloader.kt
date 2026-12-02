@@ -6,6 +6,7 @@ import com.serenity.downloader.data.DownloadDao
 import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
 import com.serenity.downloader.data.SerenityPreferences
+import com.serenity.downloader.service.DownloadNotificationHelper
 import com.serenity.downloader.util.DownloadFileHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -188,16 +189,16 @@ class MultiThreadDownloader(
                     } else {
                         null
                     }
-                    dao.updateDownload(
-                        currentItem.copy(
-                            totalBytes = if (currentItem.totalBytes > 0L) currentItem.totalBytes else finalBytes,
-                            downloadedBytes = finalBytes,
-                            speedBytesPerSec = 0L,
-                            status = DownloadStatus.COMPLETED,
-                            publicUri = publicUri,
-                            updatedAt = System.currentTimeMillis()
-                        )
+                    val completedItem = currentItem.copy(
+                        totalBytes = if (currentItem.totalBytes > 0L) currentItem.totalBytes else finalBytes,
+                        downloadedBytes = finalBytes,
+                        speedBytesPerSec = 0L,
+                        status = DownloadStatus.COMPLETED,
+                        publicUri = publicUri,
+                        updatedAt = System.currentTimeMillis()
                     )
+                    dao.updateDownload(completedItem)
+                    DownloadNotificationHelper.showCompleted(context, completedItem)
                 }
             }
         } catch (ce: CancellationException) {
@@ -223,14 +224,14 @@ class MultiThreadDownloader(
             }
             throw ce
         } catch (e: Exception) {
-            dao.updateDownload(
-                currentItem.copy(
-                    speedBytesPerSec = 0L,
-                    status = DownloadStatus.FAILED,
-                    errorMessage = e.localizedMessage ?: "Download failed",
-                    updatedAt = System.currentTimeMillis()
-                )
+            val failedItem = currentItem.copy(
+                speedBytesPerSec = 0L,
+                status = DownloadStatus.FAILED,
+                errorMessage = e.localizedMessage ?: "Download failed",
+                updatedAt = System.currentTimeMillis()
             )
+            dao.updateDownload(failedItem)
+            DownloadNotificationHelper.showFailed(context, failedItem)
         }
     }
 

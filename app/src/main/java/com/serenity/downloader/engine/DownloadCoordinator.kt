@@ -2,6 +2,10 @@ package com.serenity.downloader.engine
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Environment
 import androidx.core.content.ContextCompat
 import com.serenity.downloader.data.DownloadDao
@@ -13,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -45,8 +50,58 @@ class DownloadCoordinator(
     )
 
     private val activeTasks = ConcurrentHashMap<Long, ActiveTask>()
+    private val scheduledJobs = ConcurrentHashMap<Long, Job>()
 
     val downloads: Flow<List<DownloadItem>> = dao.observeAllDownloads()
+
+    init {
+        registerWifiCallback()
+        restorePendingTimers()
+    }
+
+    private fun registerWifiCallback() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+
+        runCatching {
+            cm.registerNetworkCallback(
+                request,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        scheduleNextQueued()
+                    }
+                }
+            )
+        }
+    }
+
+    private fun restorePendingTimers() {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            dao.getDownloadsByStatus(DownloadStatus.QUEUED).forEach { item ->
+                val target = item.scheduledAt
+                if (target != null && target > now) {
+                    scheduleTimer(item.id, target - now)
+                }
+            }
+            scheduleNextQueued()
+        }
+    }
+
+    suspend fun probeUrl(
+        url: String,
+        userAgent: String? = null,
+        referer: String? = null
+    ): Result<RemoteFileMetadata> {
+        val effectiveUa = userAgent?.takeIf { it.isNotBlank() }
+            ?: preferences.settings.value.userAgentPreset.value
+        return runCatching {
+            probe.probe(url.trim(), effectiveUa, referer)
+        }
+    }
 
     suspend fun enqueue(
         url: String,
@@ -55,7 +110,8 @@ class DownloadCoordinator(
         userAgent: String? = null,
         referer: String? = null,
         targetFolderUri: String? = null,
-        targetFolderLabel: String? = null
+        targetFolderLabel: String? = null,
+        scheduledAt: Long? = null
     ): Long {
         val trimmedUrl = url.trim()
         val settings = preferences.settings.value
@@ -86,21 +142,43 @@ class DownloadCoordinator(
             targetFolderLabel = effectiveFolderLabel,
             userAgent = effectiveUa,
             referer = referer?.takeIf { it.isNotBlank() },
+            scheduledAt = scheduledAt,
             status = DownloadStatus.QUEUED
         )
 
         val id = dao.insertDownload(item)
-        scheduleNextQueued()
+        val now = System.currentTimeMillis()
+        if (scheduledAt != null && scheduledAt > now) {
+            scheduleTimer(id, scheduledAt - now)
+        } else {
+            scheduleNextQueued()
+        }
         return id
     }
 
+    private fun scheduleTimer(downloadId: Long, delayMs: Long) {
+        scheduledJobs[downloadId]?.cancel()
+        scheduledJobs[downloadId] = scope.launch {
+            delay(delayMs)
+            scheduledJobs.remove(downloadId)
+            dao.getDownloadById(downloadId)?.let { item ->
+                if (item.status == DownloadStatus.QUEUED) {
+                    dao.updateDownload(item.copy(scheduledAt = null, updatedAt = System.currentTimeMillis()))
+                    scheduleNextQueued()
+                }
+            }
+        }
+    }
+
     fun startDownload(downloadId: Long) {
+        scheduledJobs.remove(downloadId)?.cancel()
         scope.launch {
             dao.getDownloadById(downloadId)?.let { item ->
-                if (item.status != DownloadStatus.QUEUED && item.status != DownloadStatus.DOWNLOADING) {
+                if (item.status != DownloadStatus.DOWNLOADING) {
                     dao.updateDownload(
                         item.copy(
                             status = DownloadStatus.QUEUED,
+                            scheduledAt = null,
                             errorMessage = null,
                             updatedAt = System.currentTimeMillis()
                         )
@@ -118,7 +196,9 @@ class DownloadCoordinator(
                 return@launch
             }
 
+            val now = System.currentTimeMillis()
             val queued = dao.getDownloadsByStatus(DownloadStatus.QUEUED)
+                .filter { it.scheduledAt == null || it.scheduledAt <= now }
                 .sortedBy { it.createdAt }
 
             for (item in queued) {
@@ -148,6 +228,7 @@ class DownloadCoordinator(
     }
 
     fun pauseDownload(downloadId: Long) {
+        scheduledJobs.remove(downloadId)?.cancel()
         activeTasks[downloadId]?.let { task ->
             task.pauseSignal.set(true)
         } ?: scope.launch {
@@ -164,6 +245,7 @@ class DownloadCoordinator(
     }
 
     fun cancelDownload(downloadId: Long) {
+        scheduledJobs.remove(downloadId)?.cancel()
         activeTasks[downloadId]?.let { task ->
             task.cancelSignal.set(true)
             task.job.cancel()
@@ -183,6 +265,7 @@ class DownloadCoordinator(
     }
 
     fun deleteDownload(downloadId: Long) {
+        scheduledJobs.remove(downloadId)?.cancel()
         activeTasks[downloadId]?.let { task ->
             task.cancelSignal.set(true)
             task.job.cancel()
@@ -197,6 +280,8 @@ class DownloadCoordinator(
     }
 
     fun pauseAll() {
+        scheduledJobs.values.forEach { it.cancel() }
+        scheduledJobs.clear()
         activeTasks.values.forEach { it.pauseSignal.set(true) }
         scope.launch {
             dao.getDownloadsByStatus(DownloadStatus.QUEUED).forEach { item ->

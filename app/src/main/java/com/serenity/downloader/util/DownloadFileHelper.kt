@@ -112,19 +112,22 @@ object DownloadFileHelper {
     }
 
     fun openDownloadedFile(context: Context, item: DownloadItem): Boolean {
-        val mimeType = guessMimeType(item.fileName)
-        val uri = resolveOpenableUri(context, item) ?: return false
-
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        val intent = buildOpenFileIntent(context, item) ?: return false
         return runCatching {
             context.startActivity(Intent.createChooser(intent, "Open ${item.fileName}").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
             true
         }.getOrDefault(false)
+    }
+
+    fun buildOpenFileIntent(context: Context, item: DownloadItem): Intent? {
+        val mimeType = guessMimeType(item.fileName)
+        val uri = resolveOpenableUri(context, item) ?: return null
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
 
     private fun resolveOpenableUri(context: Context, item: DownloadItem): Uri? {
