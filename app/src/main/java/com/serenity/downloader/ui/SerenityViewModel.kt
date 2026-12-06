@@ -30,7 +30,8 @@ data class PendingDownloadDraft(
     val url: String = "",
     val fileName: String = "",
     val userAgent: String = "",
-    val referer: String = ""
+    val referer: String = "",
+    val cookies: String = ""
 )
 
 data class SerenityUiState(
@@ -189,8 +190,9 @@ class SerenityViewModel(
     suspend fun probeUrl(
         url: String,
         userAgent: String? = null,
-        referer: String? = null
-    ): Result<RemoteFileMetadata> = coordinator.probeUrl(url, userAgent, referer)
+        referer: String? = null,
+        cookies: String? = null
+    ): Result<RemoteFileMetadata> = coordinator.probeUrl(url, userAgent, referer, cookies)
 
     fun addDownload(
         url: String,
@@ -198,6 +200,7 @@ class SerenityViewModel(
         threads: Int,
         userAgent: String? = null,
         referer: String? = null,
+        cookies: String? = null,
         targetFolderUri: String? = null,
         targetFolderLabel: String? = null,
         scheduledAt: Long? = null
@@ -209,6 +212,7 @@ class SerenityViewModel(
                 threadCount = threads,
                 userAgent = userAgent,
                 referer = referer,
+                cookies = cookies,
                 targetFolderUri = targetFolderUri,
                 targetFolderLabel = targetFolderLabel,
                 scheduledAt = scheduledAt

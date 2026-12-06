@@ -110,12 +110,13 @@ class DownloadCoordinator(
     suspend fun probeUrl(
         url: String,
         userAgent: String? = null,
-        referer: String? = null
+        referer: String? = null,
+        cookies: String? = null
     ): Result<RemoteFileMetadata> {
         val effectiveUa = userAgent?.takeIf { it.isNotBlank() }
             ?: preferences.settings.value.userAgentPreset.value
         return runCatching {
-            probe.probe(url.trim(), effectiveUa, referer)
+            probe.probe(url.trim(), effectiveUa, referer, cookies)
         }
     }
 
@@ -125,6 +126,7 @@ class DownloadCoordinator(
         threadCount: Int,
         userAgent: String? = null,
         referer: String? = null,
+        cookies: String? = null,
         targetFolderUri: String? = null,
         targetFolderLabel: String? = null,
         scheduledAt: Long? = null
@@ -145,7 +147,7 @@ class DownloadCoordinator(
             isTorrentSource -> "torrent_${System.currentTimeMillis()}"
             else -> {
                 runCatching {
-                    probe.probe(trimmedUrl, effectiveUa, referer).suggestedFileName
+                    probe.probe(trimmedUrl, effectiveUa, referer, cookies).suggestedFileName
                 }.getOrElse { "download_${System.currentTimeMillis()}" }
             }
         }
@@ -166,6 +168,7 @@ class DownloadCoordinator(
             targetFolderLabel = effectiveFolderLabel,
             userAgent = effectiveUa,
             referer = referer?.takeIf { it.isNotBlank() },
+            cookies = cookies?.takeIf { it.isNotBlank() },
             scheduledAt = scheduledAt,
             status = DownloadStatus.QUEUED
         )

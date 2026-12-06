@@ -277,7 +277,8 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
                                 url = intercepted.url,
                                 fileName = intercepted.suggestedFileName.orEmpty(),
                                 userAgent = intercepted.userAgent.orEmpty(),
-                                referer = intercepted.referer.orEmpty()
+                                referer = intercepted.referer.orEmpty(),
+                                cookies = intercepted.cookies.orEmpty()
                             )
                         )
                     },
@@ -324,7 +325,7 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
             defaultThreads = state.settings.defaultThreads,
             defaultFolderUri = state.settings.defaultSaveFolderUri,
             defaultFolderLabel = state.settings.defaultSaveFolderLabel,
-            onProbeUrl = { url, ua, ref -> viewModel.probeUrl(url, ua, ref) },
+            onProbeUrl = { url, ua, ref -> viewModel.probeUrl(url, ua, ref, draft.cookies.ifBlank { null }) },
             onDismiss = viewModel::clearDraft,
             onConfirm = { url, fileName, threads, ua, referer, folderUri, folderLabel, scheduledAt ->
                 viewModel.addDownload(
@@ -333,6 +334,7 @@ fun SerenityScreen(viewModel: SerenityViewModel) {
                     threads = threads,
                     userAgent = ua,
                     referer = referer,
+                    cookies = draft.cookies.ifBlank { null },
                     targetFolderUri = folderUri,
                     targetFolderLabel = folderLabel,
                     scheduledAt = scheduledAt

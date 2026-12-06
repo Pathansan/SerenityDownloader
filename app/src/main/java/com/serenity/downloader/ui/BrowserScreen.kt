@@ -3,12 +3,15 @@ package com.serenity.downloader.ui
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,13 +63,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.serenity.downloader.util.FileCategory
+import org.json.JSONArray
 import java.io.ByteArrayInputStream
 
 data class InterceptedDownload(
     val url: String,
     val suggestedFileName: String?,
     val userAgent: String?,
-    val referer: String?
+    val referer: String?,
+    val cookies: String? = null
 )
 
 private data class SniffedResource(
@@ -104,7 +110,16 @@ private object BrowserAdBlocker {
     private val sniffableExts = setOf(
         "mp4", "mkv", "webm", "m3u8", "mov", "avi",
         "mp3", "m4a", "flac", "wav", "aac", "ogg",
-        "apk", "xapk", "zip", "rar", "7z", "tar", "gz", "iso",
+        "apk", "xapk", "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso",
+        "exe", "msi", "dmg", "deb", "rpm",
+        "pdf", "epub", "torrent"
+    )
+
+    private val directDownloadExts = setOf(
+        "apk", "xapk", "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso",
+        "exe", "msi", "dmg", "deb", "rpm",
+        "mp4", "mkv", "webm", "avi", "mov",
+        "mp3", "m4a", "flac", "wav", "aac", "ogg",
         "pdf", "epub", "torrent"
     )
 
@@ -113,6 +128,12 @@ private object BrowserAdBlocker {
         return blockedHosts.any { blocked ->
             host == blocked || host.endsWith(".$blocked")
         }
+    }
+
+    fun isDirectDownloadUrl(url: String): Boolean {
+        val clean = url.substringBefore('?').substringBefore('#')
+        val ext = clean.substringAfterLast('.', "").lowercase()
+        return ext in directDownloadExts
     }
 
     fun emptyResponse(): WebResourceResponse = WebResourceResponse(
@@ -125,11 +146,26 @@ private object BrowserAdBlocker {
         val clean = url.substringBefore('?').substringBefore('#')
         val ext = clean.substringAfterLast('.', "").lowercase()
         if (ext !in sniffableExts) return null
-        val name = clean.substringAfterLast('/', "media.$ext").ifBlank { "media.$ext" }
+        val name = Uri.decode(clean.substringAfterLast('/', "media.$ext")).ifBlank { "media.$ext" }
         return SniffedResource(
             url = url,
             fileName = name,
             category = FileCategory.fromFileName(name)
+        )
+    }
+
+    fun fromDomUrl(url: String): SniffedResource {
+        val clean = url.substringBefore('?').substringBefore('#')
+        val candidateName = Uri.decode(clean.substringAfterLast('/', "")).trim()
+        val fileName = if (candidateName.isNotBlank() && candidateName.contains('.')) {
+            candidateName
+        } else {
+            runCatching { Uri.parse(url).host }.getOrNull() ?: "link"
+        }
+        return SniffedResource(
+            url = url,
+            fileName = fileName,
+            category = FileCategory.fromFileName(fileName)
         )
     }
 }
@@ -146,6 +182,7 @@ fun BrowserScreen(
     var urlInput by remember { mutableStateOf(homeUrl) }
     var progress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
+    var canGoBack by remember { mutableStateOf(false) }
     var adBlockEnabled by remember { mutableStateOf(true) }
     var blockedCount by remember { mutableIntStateOf(0) }
     var showSniffedSheet by remember { mutableStateOf(false) }
@@ -154,11 +191,80 @@ fun BrowserScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val focusManager = LocalFocusManager.current
 
+    BackHandler(enabled = canGoBack) {
+        webViewRef?.goBack()
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.stopLoading()
             webViewRef?.destroy()
             webViewRef = null
+        }
+    }
+
+    fun currentCookiesFor(url: String): String? =
+        runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+
+    fun emitDownload(
+        url: String,
+        suggestedName: String? = null,
+        ua: String? = userAgent,
+        referer: String? = null
+    ) {
+        val effectiveReferer = referer ?: webViewRef?.url ?: urlInput
+        onInterceptDownload(
+            InterceptedDownload(
+                url = url,
+                suggestedFileName = suggestedName,
+                userAgent = ua ?: userAgent,
+                referer = effectiveReferer,
+                cookies = currentCookiesFor(url)
+            )
+        )
+    }
+
+    fun scanPageLinks() {
+        val view = webViewRef ?: return
+        val script = """
+            (function() {
+                var urls = new Set();
+                document.querySelectorAll('a[href], video[src], audio[src], source[src]').forEach(function(el) {
+                    var u = el.href || el.src;
+                    if (u && (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('magnet:'))) {
+                        urls.add(u);
+                    }
+                });
+                return JSON.stringify(Array.from(urls).slice(0, 100));
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(script) { rawJson ->
+            val unescaped = runCatching {
+                val decoded = JSONArray(rawJson)
+                decoded
+            }.getOrElse {
+                // evaluateJavascript wraps string results in JSON string quotes
+                runCatching {
+                    val str = org.json.JSONTokener(rawJson).nextValue() as? String
+                    if (!str.isNullOrBlank()) JSONArray(str) else null
+                }.getOrNull()
+            }
+            if (unescaped != null) {
+                for (i in 0 until unescaped.length()) {
+                    val foundUrl = unescaped.optString(i)
+                    if (foundUrl.isNotBlank() && sniffedItems.none { it.url == foundUrl }) {
+                        val item = BrowserAdBlocker.trySniff(foundUrl)
+                            ?: BrowserAdBlocker.fromDomUrl(foundUrl)
+                        if (foundUrl.startsWith("magnet:", ignoreCase = true) ||
+                            BrowserAdBlocker.isDirectDownloadUrl(foundUrl) ||
+                            foundUrl.contains("download", ignoreCase = true)
+                        ) {
+                            sniffedItems.add(0, item)
+                        }
+                    }
+                }
+            }
+            showSniffedSheet = true
         }
     }
 
@@ -220,13 +326,19 @@ fun BrowserScreen(
                             leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null) },
                             label = {
                                 Text(
-                                    if (adBlockEnabled) "AdBlock ON ($blockedCount blocked)" else "AdBlock OFF"
+                                    if (adBlockEnabled) "AdBlock ON ($blockedCount)" else "AdBlock OFF"
                                 )
                             }
                         )
-                        if (sniffedItems.isNotEmpty()) {
-                            TextButton(onClick = { sniffedItems.clear() }) {
-                                Text("Clear sniffed")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { scanPageLinks() }) {
+                                Icon(Icons.Default.Link, contentDescription = null)
+                                Text(" Grab links")
+                            }
+                            if (sniffedItems.isNotEmpty()) {
+                                TextButton(onClick = { sniffedItems.clear() }) {
+                                    Text("Clear")
+                                }
                             }
                         }
                     }
@@ -244,11 +356,33 @@ fun BrowserScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     WebView(context).apply {
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        settings.javaScriptCanOpenWindowsAutomatically = true
                         settings.userAgentString = userAgent
+
+                        setOnLongClickListener {
+                            val hit = hitTestResult
+                            val extra = hit.extra
+                            if (!extra.isNullOrBlank() && (
+                                    hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                                        hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+                                        hit.type == WebView.HitTestResult.IMAGE_TYPE
+                                    )
+                            ) {
+                                val guessed = URLUtil.guessFileName(extra, null, null)
+                                emitDownload(url = extra, suggestedName = guessed)
+                                true
+                            } else {
+                                false
+                            }
+                        }
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -257,18 +391,16 @@ fun BrowserScreen(
                             ): Boolean {
                                 val reqUrl = request?.url?.toString() ?: return false
                                 if (reqUrl.startsWith("magnet:", ignoreCase = true)) {
-                                    onInterceptDownload(
-                                        InterceptedDownload(
-                                            url = reqUrl,
-                                            suggestedFileName = null,
-                                            userAgent = userAgent,
-                                            referer = urlInput
-                                        )
-                                    )
+                                    emitDownload(url = reqUrl)
                                     return true
                                 }
                                 if (adBlockEnabled && BrowserAdBlocker.isAdHost(reqUrl)) {
                                     view?.post { blockedCount++ }
+                                    return true
+                                }
+                                if (BrowserAdBlocker.isDirectDownloadUrl(reqUrl)) {
+                                    val guessed = URLUtil.guessFileName(reqUrl, null, null)
+                                    emitDownload(url = reqUrl, suggestedName = guessed)
                                     return true
                                 }
                                 val lower = reqUrl.lowercase()
@@ -305,11 +437,13 @@ fun BrowserScreen(
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 isLoading = true
+                                canGoBack = view?.canGoBack() == true
                                 if (!url.isNullOrBlank()) urlInput = url
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 isLoading = false
+                                canGoBack = view?.canGoBack() == true
                                 if (!url.isNullOrBlank()) urlInput = url
                             }
                         }
@@ -322,13 +456,10 @@ fun BrowserScreen(
 
                         setDownloadListener { downloadUrl, ua, contentDisposition, mimeType, _ ->
                             val guessedName = URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
-                            onInterceptDownload(
-                                InterceptedDownload(
-                                    url = downloadUrl,
-                                    suggestedFileName = guessedName,
-                                    userAgent = ua,
-                                    referer = urlInput
-                                )
+                            emitDownload(
+                                url = downloadUrl,
+                                suggestedName = guessedName,
+                                ua = ua
                             )
                         }
 
@@ -364,56 +495,61 @@ fun BrowserScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "Detected Media & Files (${sniffedItems.size})",
+                    text = "Detected Media & Links (${sniffedItems.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(sniffedItems, key = { it.url }) { res ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = res.fileName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${res.category.label} • ${res.url}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    showSniffedSheet = false
-                                    onInterceptDownload(
-                                        InterceptedDownload(
-                                            url = res.url,
-                                            suggestedFileName = res.fileName,
-                                            userAgent = userAgent,
-                                            referer = urlInput
-                                        )
+                if (sniffedItems.isEmpty()) {
+                    Text(
+                        text = "No downloadable links detected on this page yet. Long-press any link on the page to download it directly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(sniffedItems, key = { it.url }) { res ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = res.fileName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${res.category.label} • ${res.url}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            ) {
-                                Text("Download")
+                                TextButton(
+                                    onClick = {
+                                        showSniffedSheet = false
+                                        emitDownload(
+                                            url = res.url,
+                                            suggestedName = res.fileName
+                                        )
+                                    }
+                                ) {
+                                    Text("Download")
+                                }
                             }
+                            HorizontalDivider()
                         }
-                        HorizontalDivider()
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))

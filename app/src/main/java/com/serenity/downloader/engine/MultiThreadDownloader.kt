@@ -49,7 +49,8 @@ class MultiThreadDownloader(
                 val metadata = probe.probe(
                     url = currentItem.url,
                     userAgent = currentItem.userAgent,
-                    referer = currentItem.referer
+                    referer = currentItem.referer,
+                    cookies = currentItem.cookies
                 )
                 currentItem = currentItem.copy(
                     totalBytes = metadata.contentLength,
@@ -275,6 +276,9 @@ class MultiThreadDownloader(
                 }
                 if (!item.referer.isNullOrBlank()) {
                     requestBuilder.addHeader("Referer", item.referer)
+                }
+                if (!item.cookies.isNullOrBlank()) {
+                    requestBuilder.addHeader("Cookie", item.cookies)
                 }
                 if (supportsRange && chunk.endByte >= 0) {
                     requestBuilder.addHeader("Range", "bytes=$startFrom-${chunk.endByte}")

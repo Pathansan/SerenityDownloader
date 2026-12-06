@@ -24,6 +24,7 @@ data class DownloadItem(
     val targetFolderLabel: String? = null,
     val userAgent: String? = null,
     val referer: String? = null,
+    val cookies: String? = null,
     val errorMessage: String? = null,
     val scheduledAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),

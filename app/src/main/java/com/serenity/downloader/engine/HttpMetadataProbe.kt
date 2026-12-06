@@ -18,13 +18,15 @@ class HttpMetadataProbe(private val client: OkHttpClient) {
     suspend fun probe(
         url: String,
         userAgent: String? = null,
-        referer: String? = null
+        referer: String? = null,
+        cookies: String? = null
     ): RemoteFileMetadata = withContext(Dispatchers.IO) {
         val headBuilder = Request.Builder()
             .url(url)
             .head()
         if (!userAgent.isNullOrBlank()) headBuilder.addHeader("User-Agent", userAgent)
         if (!referer.isNullOrBlank()) headBuilder.addHeader("Referer", referer)
+        if (!cookies.isNullOrBlank()) headBuilder.addHeader("Cookie", cookies)
 
         runCatching {
             client.newCall(headBuilder.build()).execute().use { response ->
@@ -46,6 +48,7 @@ class HttpMetadataProbe(private val client: OkHttpClient) {
             .get()
         if (!userAgent.isNullOrBlank()) rangeBuilder.addHeader("User-Agent", userAgent)
         if (!referer.isNullOrBlank()) rangeBuilder.addHeader("Referer", referer)
+        if (!cookies.isNullOrBlank()) rangeBuilder.addHeader("Cookie", cookies)
 
         client.newCall(rangeBuilder.build()).execute().use { response ->
             val contentRange = response.header("Content-Range")
