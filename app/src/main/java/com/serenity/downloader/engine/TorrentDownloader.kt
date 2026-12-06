@@ -2,6 +2,7 @@ package com.serenity.downloader.engine
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.serenity.downloader.data.DownloadDao
 import com.serenity.downloader.data.DownloadItem
 import com.serenity.downloader.data.DownloadStatus
@@ -65,7 +66,13 @@ class TorrentDownloader(
             dao.updateDownload(currentItem)
 
             val torrentInfo = resolveTorrentInfo(currentItem.url, saveDir)
-                ?: throw IOException("Unable to load torrent metadata")
+                ?: throw IOException(
+                    if (currentItem.url.startsWith("magnet:", ignoreCase = true)) {
+                        "Timed out fetching magnet metadata (no peers or trackers reachable)"
+                    } else {
+                        "Unable to load torrent metadata"
+                    }
+                )
 
             val resolvedName = torrentInfo.name().ifBlank { currentItem.fileName }
             val totalSize = torrentInfo.totalSize()
@@ -187,6 +194,7 @@ class TorrentDownloader(
             }
             throw ce
         } catch (e: Exception) {
+            Log.e("TorrentDownloader", "Torrent download failed for ${currentItem.url}", e)
             val failedItem = currentItem.copy(
                 speedBytesPerSec = 0L,
                 status = DownloadStatus.FAILED,
@@ -206,7 +214,8 @@ class TorrentDownloader(
 
         val bytes: ByteArray? = when {
             source.startsWith("magnet:", ignoreCase = true) -> {
-                sessionManager.fetchMagnet(source, 45, tempDir)
+                Log.d("TorrentDownloader", "Fetching magnet metadata (120s timeout)...")
+                sessionManager.fetchMagnet(source, 120, tempDir)
             }
             source.startsWith("content://", ignoreCase = true) -> {
                 context.contentResolver.openInputStream(Uri.parse(source))?.use { it.readBytes() }
