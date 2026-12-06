@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -57,9 +58,10 @@ object DownloadNotificationHelper {
 
         val retryIntent = PendingIntent.getBroadcast(
             context,
-            (item.id.toInt() + 40000),
+            item.id.hashCode(),
             Intent(context, DownloadActionReceiver::class.java).apply {
                 action = DownloadActionReceiver.ACTION_RESUME
+                data = Uri.parse("serenity://download/${item.id}")
                 putExtra(DownloadActionReceiver.EXTRA_DOWNLOAD_ID, item.id)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

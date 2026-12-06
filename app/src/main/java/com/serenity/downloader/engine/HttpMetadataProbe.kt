@@ -64,20 +64,24 @@ class HttpMetadataProbe(private val client: OkHttpClient) {
             val regex = Regex("""filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?""", RegexOption.IGNORE_CASE)
             val match = regex.find(disposition)?.groupValues?.getOrNull(1)?.trim()
             if (!match.isNullOrBlank()) {
-                return sanitizeFileName(match)
+                return sanitizeFileName(Uri.decode(match))
             }
         }
 
         val lastSegment = Uri.parse(url).lastPathSegment
         if (!lastSegment.isNullOrBlank()) {
-            return sanitizeFileName(lastSegment)
+            return sanitizeFileName(Uri.decode(lastSegment))
         }
         return "download_${System.currentTimeMillis()}"
     }
 
     private fun sanitizeFileName(raw: String): String {
-        return raw.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank {
+        val leaf = raw.substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = leaf.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
             "download_${System.currentTimeMillis()}"
+        } else {
+            cleaned
         }
     }
 }

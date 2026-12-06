@@ -20,6 +20,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -52,6 +54,7 @@ class DownloadCoordinator(
 
     private val activeTasks = ConcurrentHashMap<Long, ActiveTask>()
     private val scheduledJobs = ConcurrentHashMap<Long, Job>()
+    private val scheduleMutex = Mutex()
 
     val downloads: Flow<List<DownloadItem>> = dao.observeAllDownloads()
 
@@ -82,6 +85,18 @@ class DownloadCoordinator(
     private fun restorePendingTimers() {
         scope.launch {
             val now = System.currentTimeMillis()
+            // Recover any downloads left in DOWNLOADING after an unexpected process death
+            dao.getDownloadsByStatus(DownloadStatus.DOWNLOADING).forEach { item ->
+                if (!activeTasks.containsKey(item.id)) {
+                    dao.updateDownload(
+                        item.copy(
+                            status = DownloadStatus.PAUSED,
+                            speedBytesPerSec = 0L,
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
             dao.getDownloadsByStatus(DownloadStatus.QUEUED).forEach { item ->
                 val target = item.scheduledAt
                 if (target != null && target > now) {
@@ -122,7 +137,7 @@ class DownloadCoordinator(
         val effectiveFolderLabel = targetFolderLabel ?: settings.defaultSaveFolderLabel
 
         val isTorrentSource = isTorrentUri(trimmedUrl)
-        val resolvedName = when {
+        val rawName = when {
             !customFileName.isNullOrBlank() -> customFileName.trim()
             trimmedUrl.startsWith("magnet:", ignoreCase = true) -> {
                 extractMagnetDisplayName(trimmedUrl) ?: "magnet_${System.currentTimeMillis()}"
@@ -134,6 +149,7 @@ class DownloadCoordinator(
                 }.getOrElse { "download_${System.currentTimeMillis()}" }
             }
         }
+        val resolvedName = sanitizeFileName(rawName)
 
         val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: File(context.filesDir, "downloads")
@@ -199,20 +215,22 @@ class DownloadCoordinator(
 
     fun scheduleNextQueued() {
         scope.launch {
-            val settings = preferences.settings.value
-            if (!NetworkPolicy.canDownload(context, settings.wifiOnly)) {
-                return@launch
-            }
+            scheduleMutex.withLock {
+                val settings = preferences.settings.value
+                if (!NetworkPolicy.canDownload(context, settings.wifiOnly)) {
+                    return@withLock
+                }
 
-            val now = System.currentTimeMillis()
-            val queued = dao.getDownloadsByStatus(DownloadStatus.QUEUED)
-                .filter { it.scheduledAt == null || it.scheduledAt <= now }
-                .sortedBy { it.createdAt }
+                val now = System.currentTimeMillis()
+                val queued = dao.getDownloadsByStatus(DownloadStatus.QUEUED)
+                    .filter { it.scheduledAt == null || it.scheduledAt <= now }
+                    .sortedBy { it.createdAt }
 
-            for (item in queued) {
-                if (activeTasks.size >= settings.maxConcurrentDownloads) break
-                if (activeTasks.containsKey(item.id)) continue
-                launchTask(item.id)
+                for (item in queued) {
+                    if (activeTasks.size >= settings.maxConcurrentDownloads) break
+                    if (activeTasks.containsKey(item.id)) continue
+                    launchTask(item.id)
+                }
             }
         }
     }
@@ -319,7 +337,9 @@ class DownloadCoordinator(
 
     private fun ensureServiceRunning() {
         val intent = Intent(context, DownloadForegroundService::class.java)
-        ContextCompat.startForegroundService(context, intent)
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }
     }
 
     private fun uniqueFile(directory: File, fileName: String): File {
@@ -339,9 +359,26 @@ class DownloadCoordinator(
 
     private fun isTorrentUri(uri: String): Boolean {
         val lower = uri.lowercase()
-        return lower.startsWith("magnet:") ||
-            lower.substringBefore('?').endsWith(".torrent") ||
-            lower.startsWith("content://")
+        if (lower.startsWith("magnet:") || lower.substringBefore('?').endsWith(".torrent")) {
+            return true
+        }
+        if (lower.startsWith("content://")) {
+            val parsed = runCatching { android.net.Uri.parse(uri) }.getOrNull() ?: return false
+            val mimeType = runCatching { context.contentResolver.getType(parsed) }.getOrNull()
+            return mimeType.equals("application/x-bittorrent", ignoreCase = true) ||
+                parsed.lastPathSegment?.endsWith(".torrent", ignoreCase = true) == true
+        }
+        return false
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val leaf = raw.substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = leaf.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
+            "download_${System.currentTimeMillis()}"
+        } else {
+            cleaned
+        }
     }
 
     private fun extractMagnetDisplayName(magnetUri: String): String? {

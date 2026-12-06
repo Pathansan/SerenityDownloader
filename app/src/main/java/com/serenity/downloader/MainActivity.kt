@@ -58,8 +58,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkClipboardForUrl() {
+        val app = application as SerenityApplication
+        if (!app.preferences.settings.value.clipboardDetection) return
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+        val clip = clipboard.primaryClip ?: return
+        if (clip.itemCount == 0) return
+        val text = clip.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
         if (!text.isNullOrBlank() && isSupportedUri(text)) {
             viewModel.setClipboardUrl(text)
         }

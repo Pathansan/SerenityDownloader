@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -153,6 +154,14 @@ fun BrowserScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val focusManager = LocalFocusManager.current
 
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.stopLoading()
+            webViewRef?.destroy()
+            webViewRef = null
+        }
+    }
+
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
         val target = when {
@@ -259,7 +268,16 @@ fun BrowserScreen(
                                     return true
                                 }
                                 if (adBlockEnabled && BrowserAdBlocker.isAdHost(reqUrl)) {
-                                    blockedCount++
+                                    view?.post { blockedCount++ }
+                                    return true
+                                }
+                                val lower = reqUrl.lowercase()
+                                if (!lower.startsWith("http://") &&
+                                    !lower.startsWith("https://") &&
+                                    !lower.startsWith("about:") &&
+                                    !lower.startsWith("blob:") &&
+                                    !lower.startsWith("data:")
+                                ) {
                                     return true
                                 }
                                 return false

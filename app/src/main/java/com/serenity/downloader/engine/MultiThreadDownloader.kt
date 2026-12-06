@@ -72,6 +72,12 @@ class MultiThreadDownloader(
             outputFile.parentFile?.mkdirs()
 
             if (currentItem.totalBytes > 0L) {
+                val usableBytes = outputFile.parentFile?.usableSpace ?: Long.MAX_VALUE
+                val existingBytes = if (outputFile.exists()) outputFile.length() else 0L
+                val neededBytes = (currentItem.totalBytes - existingBytes).coerceAtLeast(0L)
+                if (usableBytes < neededBytes) {
+                    throw IOException("Insufficient storage space")
+                }
                 RandomAccessFile(outputFile, "rw").use { raf ->
                     if (raf.length() != currentItem.totalBytes) {
                         raf.setLength(currentItem.totalBytes)
@@ -236,7 +242,7 @@ class MultiThreadDownloader(
         }
     }
 
-    private fun downloadChunk(
+    private suspend fun downloadChunk(
         item: DownloadItem,
         outputFile: File,
         chunk: DownloadChunk,
@@ -252,6 +258,14 @@ class MultiThreadDownloader(
         var lastError: IOException? = null
         while (attempt <= maxRetries && !pauseSignal.get() && !cancelSignal.get()) {
             try {
+                if (!supportsRange) {
+                    val previous = chunkPos.getAndSet(0L)
+                    if (previous > 0L) {
+                        totalDownloaded.addAndGet(-previous)
+                    }
+                    dao.updateChunkProgress(item.id, chunk.chunkIndex, 0L)
+                }
+
                 val startFrom = chunkPos.get()
                 if (chunk.endByte >= 0 && startFrom > chunk.endByte) return
 
@@ -269,6 +283,9 @@ class MultiThreadDownloader(
                 client.newCall(requestBuilder.build()).execute().use { response ->
                     if (!response.isSuccessful && response.code != 206) {
                         throw IOException("HTTP ${response.code}: ${response.message}")
+                    }
+                    if (supportsRange && chunk.endByte >= 0 && response.code != 206) {
+                        throw IOException("Server did not honor byte-range request (HTTP ${response.code})")
                     }
                     val body = response.body ?: throw IOException("Empty response body")
                     val buffer = ByteArray(BUFFER_SIZE)
@@ -292,7 +309,7 @@ class MultiThreadDownloader(
                                     val expectedMs = (windowBytes * 1000L) / perThreadBytesPerSec
                                     val elapsedMs = System.currentTimeMillis() - windowStart
                                     if (expectedMs > elapsedMs) {
-                                        Thread.sleep((expectedMs - elapsedMs).coerceAtMost(500L))
+                                        delay((expectedMs - elapsedMs).coerceAtMost(500L))
                                     }
                                     if (elapsedMs >= 1_000L) {
                                         windowStart = System.currentTimeMillis()
@@ -308,7 +325,7 @@ class MultiThreadDownloader(
                 lastError = ioe
                 attempt++
                 if (attempt <= maxRetries && !pauseSignal.get() && !cancelSignal.get()) {
-                    Thread.sleep(attempt * 1_000L)
+                    delay(attempt * 1_000L)
                 }
             }
         }

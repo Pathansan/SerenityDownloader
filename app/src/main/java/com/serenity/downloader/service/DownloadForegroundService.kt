@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -123,20 +124,23 @@ class DownloadForegroundService : Service() {
         }
 
         if (primary != null) {
+            val downloadDataUri = Uri.parse("serenity://download/${primary.id}")
             val pauseIntent = PendingIntent.getBroadcast(
                 this,
-                primary.id.toInt(),
+                primary.id.hashCode(),
                 Intent(this, DownloadActionReceiver::class.java).apply {
                     action = DownloadActionReceiver.ACTION_PAUSE
+                    data = downloadDataUri
                     putExtra(DownloadActionReceiver.EXTRA_DOWNLOAD_ID, primary.id)
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val cancelIntent = PendingIntent.getBroadcast(
                 this,
-                primary.id.toInt() + 10000,
+                primary.id.hashCode(),
                 Intent(this, DownloadActionReceiver::class.java).apply {
                     action = DownloadActionReceiver.ACTION_CANCEL
+                    data = downloadDataUri
                     putExtra(DownloadActionReceiver.EXTRA_DOWNLOAD_ID, primary.id)
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
