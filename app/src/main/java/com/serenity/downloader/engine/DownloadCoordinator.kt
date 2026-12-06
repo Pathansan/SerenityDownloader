@@ -385,7 +385,15 @@ class DownloadCoordinator(
     }
 
     private fun extractMagnetDisplayName(magnetUri: String): String? {
-        val dn = android.net.Uri.parse(magnetUri).getQueryParameter("dn")
-        return dn?.takeIf { it.isNotBlank() }
+        val query = magnetUri.substringAfter('?', "")
+        if (query.isBlank()) return null
+        val dnParam = query.split('&')
+            .firstOrNull { it.startsWith("dn=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?: return null
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(dnParam, "UTF-8")
+        }.getOrElse { android.net.Uri.decode(dnParam) }
+        return decoded.takeIf { it.isNotBlank() }
     }
 }
